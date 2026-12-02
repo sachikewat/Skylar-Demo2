@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: ble-asset-analytics
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    autoDeploy: true
+    disk:
+      name: sqlite-data
+      mountPath: /app/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: JWT_SECRET
+        generateValue: true
+      - key: CREDENTIALS_SECRET
+        generateValue: true
+      - key: LIVE_INGEST_API_KEY
+        sync: false
+      - key: APP_URL
+        sync: false

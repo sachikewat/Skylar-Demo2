@@ -1,0 +1,2120 @@
+import express, { type Request, type Response, type NextFunction } from 'express';
+import crypto from 'crypto';
+import {
+  db,
+  getGatewayZonesMap,
+  syncGatewayZones,
+  addIgnoredGatewayId,
+  removeIgnoredGatewayId,
+  purgeLiveGatewayData,
+  getLatestLiveTagIds,
+  getLatestLiveTagSnapshots,
+  getLatestLiveTelemetrySummary,
+  isGatewayIgnored,
+} from './db.ts';
+import { hashPassword, verifyPassword, signToken, verifyToken, encryptCredential, decryptCredential, maskSecret, type JwtPayload } from './crypto.ts';
+import { processObservation, recordRejectedPacket, touchLiveGatewayHeartbeat, updateCongestionSnapshot, logGatewayEvent } from './analytics.ts';
+import { normalizeGaoIngestion, normalizeHardwareId } from './gaoAdapter.ts';
+import { liveManager } from './liveManager.ts';
+import { gatewayApiService, type GatewayApiEndpointKey } from './gatewayApiService.ts';
+import { realtimeHub } from './realtime.ts';
+import type { DataMode } from '../types/index.ts';
+
+const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+function rateLimit(keyPrefix: string, maxRequests: number, windowMs: number) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const key = `${keyPrefix}:${ip}`;
+    const now = Date.now();
+    const bucket = rateBuckets.get(key);
+    if (!bucket || now > bucket.resetAt) {
+      rateBuckets.set(key, { count: 1, resetAt: now + windowMs });
+      return next();
+    }
+    bucket.count += 1;
+    if (bucket.count > maxRequests) {
+      return res.status(429).json({ error: 'Rate limit exceeded. Slow down gateway polling or transmission rate.' });
+    }
+    return next();
+  };
+}
+
+interface AuthedRequest extends Request {
+  user?: JwtPayload;
+}
+
+function getDataMode(_req: Request): DataMode {
+  return 'LIVE';
+}
+
+function logAudit(params: {
+  user?: JwtPayload;
+  action: string;
+  resourceType: string;
+  resourceId?: string | null;
+  details?: unknown;
+  ip?: string;
+  dataMode: DataMode;
+}) {
+  db.prepare(
+    `INSERT INTO audit_logs (user_id, username, action, resource_type, resource_id, details_json, ip_address, data_mode, created_at_utc)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    params.user?.userId ?? null,
+    params.user?.username ?? 'system',
+    params.action,
+    params.resourceType,
+    params.resourceId ?? null,
+    params.details ? JSON.stringify(params.details) : null,
+    params.ip ?? null,
+    params.dataMode,
+    new Date().toISOString()
+  );
+}
+
+function authMiddleware(req: AuthedRequest, res: Response, next: NextFunction) {
+  const header = req.headers.authorization;
+  if (header && header.startsWith('Bearer ')) {
+    const decoded = verifyToken(header.slice(7));
+    if (decoded) {
+      req.user = decoded;
+      return next();
+    }
+  }
+  return res.status(401).json({ error: 'Authentication required' });
+}
+
+function requirePermission(perm: string) {
+  return (req: AuthedRequest, res: Response, next: NextFunction) => {
+    if (!req.user) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+    if (!req.user.permissions.includes(perm) && req.user.roleName !== 'Administrator') {
+      return res.status(403).json({ error: `Insufficient permissions (${perm} required for role ${req.user.roleName})` });
+    }
+    return next();
+  };
+}
+
+export function createApiRouter() {
+  const router = express.Router();
+
+  // ---------------- AUTH & SESSION ----------------
+  const loginAttempts = new Map<string, { count: number; resetAt: number }>();
+
+  router.get('/auth/session', (req: AuthedRequest, res: Response) => {
+    const header = req.headers.authorization;
+    if (header && header.startsWith('Bearer ')) {
+      const token = header.slice(7);
+      const decoded = verifyToken(token);
+      if (decoded) {
+        const userRow = db
+          .prepare(
+            `SELECT u.id, u.username, u.email, u.full_name, u.role_id, u.is_active, u.created_at, u.last_login_at, r.name as role_name, r.permissions_json
+             FROM users u JOIN roles r ON r.id = u.role_id WHERE u.id = ? AND u.is_active = 1`
+          )
+          .get(decoded.userId) as Record<string, unknown> | undefined;
+        if (userRow) {
+          const { permissions_json: _pj, ...safeUser } = userRow;
+          return res.json({
+            user: { ...safeUser, permissions: JSON.parse(String(_pj)), is_active: Boolean(userRow.is_active) },
+            token,
+          });
+        }
+      }
+    }
+    return res.status(401).json({ error: 'Authentication required. Please sign in.' });
+  });
+
+  router.post('/auth/login', (req: Request, res: Response) => {
+    const clientIp = req.ip || 'unknown';
+    const nowMs = Date.now();
+    const limiter = loginAttempts.get(clientIp);
+    if (limiter && limiter.resetAt > nowMs && limiter.count >= 15) {
+      return res.status(429).json({ error: 'Too many login attempts. Please wait a few minutes and try again.' });
+    }
+
+    const { username, password } = req.body || {};
+    if (!username || !password) {
+      return res.status(400).json({ error: 'Username and password are required' });
+    }
+    const row = db
+      .prepare(
+        `SELECT u.*, r.name as role_name, r.permissions_json
+         FROM users u JOIN roles r ON r.id = u.role_id
+         WHERE (u.username = ? OR u.email = ?) AND u.is_active = 1`
+      )
+      .get(String(username).trim(), String(username).trim()) as Record<string, unknown> | undefined;
+
+    if (!row || !verifyPassword(String(password), String(row.password_hash))) {
+      const current = limiter && limiter.resetAt > nowMs ? limiter : { count: 0, resetAt: nowMs + 5 * 60 * 1000 };
+      current.count += 1;
+      loginAttempts.set(clientIp, current);
+      return res.status(401).json({ error: 'Invalid credentials or inactive account' });
+    }
+
+    loginAttempts.delete(clientIp);
+    const now = new Date().toISOString();
+    db.prepare('UPDATE users SET last_login_at = ? WHERE id = ?').run(now, row.id);
+    const permissions = JSON.parse(String(row.permissions_json)) as string[];
+    const token = signToken({
+      userId: Number(row.id),
+      username: String(row.username),
+      roleName: String(row.role_name),
+      permissions,
+    });
+
+    logAudit({
+      user: {
+        userId: Number(row.id),
+        username: String(row.username),
+        roleName: String(row.role_name),
+        permissions,
+      },
+      action: 'LOGIN',
+      resourceType: 'session',
+      resourceId: String(row.username),
+      ip: req.ip,
+      dataMode: getDataMode(req),
+    });
+
+    const { password_hash: _ph, permissions_json: _pj, ...safeUser } = row;
+    return res.json({
+      user: { ...safeUser, permissions, is_active: Boolean(row.is_active) },
+      token,
+    });
+  });
+
+  // ---------------- LIVE HARDWARE & GAO BLE GATEWAY INGESTION ----------------
+  const verifyIngestAuth = (req: Request, targetGatewayId?: string): { ok: boolean; error?: string } => {
+    const providedApiKey =
+      (req.headers['x-api-key'] as string | undefined) ||
+      (req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.replace('Bearer ', '') : undefined) ||
+      (typeof req.query.api_key === 'string' ? req.query.api_key : undefined);
+
+    const configuredKey = process.env.LIVE_INGEST_API_KEY;
+    if (configuredKey && providedApiKey !== configuredKey) {
+      return { ok: false, error: 'Invalid ingestion API key' };
+    }
+
+    if (targetGatewayId) {
+      const gw = db
+        .prepare(
+          `SELECT gateway_id, auth_type, auth_credentials_enc
+           FROM gateways
+           WHERE data_mode = 'LIVE'
+             AND (gateway_id = ? OR REPLACE(REPLACE(UPPER(gateway_id), ':', ''), '-', '') = ?)
+           LIMIT 1`
+        )
+        .get(targetGatewayId, targetGatewayId.replace(/[:-]/g, '').toUpperCase()) as
+        | { gateway_id: string; auth_type: string; auth_credentials_enc: string }
+        | undefined;
+
+      if (gw && gw.auth_type !== 'none' && gw.auth_credentials_enc) {
+        const expected = decryptCredential(gw.auth_credentials_enc);
+        if (expected) {
+          if (gw.auth_type === 'basic') {
+            const authHdr = req.headers.authorization || '';
+            const decoded = authHdr.startsWith('Basic ')
+              ? Buffer.from(authHdr.slice(6), 'base64').toString('utf8')
+              : '';
+            if (decoded !== expected) {
+              return { ok: false, error: `Gateway ${gw.gateway_id} basic authentication failed` };
+            }
+          } else if (providedApiKey !== expected) {
+            return { ok: false, error: `Gateway ${gw.gateway_id} ${gw.auth_type} credential verification failed` };
+          }
+        }
+      }
+    }
+    return { ok: true };
+  };
+
+  const ingestLivePayload = async (req: Request, res: Response, forcedGatewayId?: string) => {
+    const queryGw = typeof req.query.gateway_id === 'string' ? req.query.gateway_id : undefined;
+    const candidateGw = forcedGatewayId || queryGw;
+    const authCheck = verifyIngestAuth(req, candidateGw);
+    if (!authCheck.ok) {
+      recordRejectedPacket({
+        gatewayId: candidateGw,
+        reason: authCheck.error || 'Unauthorized ingestion request',
+        dataMode: 'LIVE',
+      });
+      return res.status(401).json({ error: authCheck.error || 'Unauthorized' });
+    }
+
+    try {
+      const batch = normalizeGaoIngestion(req.body, {
+        defaultGatewayId: candidateGw,
+      });
+
+      if (batch.observations.length === 0 && !batch.isHeartbeat) {
+        const errMsg =
+          'No valid BLE observations found. Expected beacon_id/mac, gateway_id/gateway_mac/gmac, and numeric rssi (-120..20 dBm).';
+        recordRejectedPacket({
+          gatewayId: candidateGw || batch.gatewayIds[0],
+          reason: errMsg,
+          rawSnippet: typeof req.body === 'string' ? req.body : JSON.stringify(req.body || {}),
+          dataMode: 'LIVE',
+        });
+        return res.status(400).json({ error: errMsg });
+      }
+
+      const heartbeatGateways: string[] = [];
+      if (batch.isHeartbeat && batch.observations.length === 0) {
+        for (const gwId of batch.gatewayIds) {
+          heartbeatGateways.push(touchLiveGatewayHeartbeat(gwId));
+        }
+      }
+
+      const results = [];
+      for (const item of batch.observations) {
+        const result = await processObservation(item, 'LIVE');
+        results.push(result);
+      }
+
+      return res.status(202).json({
+        accepted: results.length,
+        heartbeats: heartbeatGateways.length,
+        gateway_ids: batch.gatewayIds,
+        data_mode: 'LIVE',
+        adapter: 'gao-ble',
+        results,
+      });
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'Invalid observation payload';
+      recordRejectedPacket({
+        gatewayId: candidateGw,
+        reason: errMsg,
+        rawSnippet: typeof req.body === 'string' ? req.body : JSON.stringify(req.body || {}),
+        dataMode: 'LIVE',
+      });
+      return res.status(400).json({ error: errMsg });
+    }
+  };
+
+  const liveRateLimiter = rateLimit('live-ingest', 240, 10_000);
+  router.post('/live/ingest', liveRateLimiter, (req: Request, res: Response) => ingestLivePayload(req, res));
+  router.post('/live/gao/ingest', liveRateLimiter, (req: Request, res: Response) => ingestLivePayload(req, res));
+  router.post('/live/gao/ingest/:gatewayId', liveRateLimiter, (req: Request, res: Response) =>
+    ingestLivePayload(req, res, req.params.gatewayId)
+  );
+  router.all('/live/gao/heartbeat/:gatewayId', liveRateLimiter, (req: Request, res: Response) => {
+    const authCheck = verifyIngestAuth(req, req.params.gatewayId);
+    if (!authCheck.ok) {
+      recordRejectedPacket({ gatewayId: req.params.gatewayId, reason: authCheck.error || 'Unauthorized heartbeat', dataMode: 'LIVE' });
+      return res.status(401).json({ error: authCheck.error || 'Unauthorized' });
+    }
+    const gwId = touchLiveGatewayHeartbeat(req.params.gatewayId);
+    return res.json({ ok: true, gateway_id: gwId, status: 'ONLINE', ts: new Date().toISOString() });
+  });
+
+  // All remaining API routes require valid session token
+  router.use(authMiddleware);
+
+  // ---------------- OVERVIEW DASHBOARD ----------------
+  router.get('/overview', (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const zones = db.prepare('SELECT * FROM zones WHERE data_mode = ? ORDER BY zone_code ASC').all(mode) as Array<Record<string, unknown>>;
+    const assets = db
+      .prepare(
+        `SELECT a.*, z.name as current_zone_name, z.zone_code as current_zone_code, pz.name as previous_zone_name
+         FROM assets a
+         LEFT JOIN zones z ON z.id = a.current_zone_id
+         LEFT JOIN zones pz ON pz.id = a.previous_zone_id
+         WHERE a.data_mode = ?`
+      )
+      .all(mode) as Array<Record<string, unknown>>;
+    const rawGateways = db
+      .prepare('SELECT g.* FROM gateways g WHERE g.data_mode = ?')
+      .all(mode) as Array<Record<string, unknown>>;
+    const gwZonesMap = getGatewayZonesMap(mode);
+    const gateways: Array<Record<string, unknown>> = rawGateways.map(({ auth_credentials_enc, ...rest }) => {
+      const mapped = gwZonesMap.get(String(rest.gateway_id)) || [];
+      return {
+        ...(rest as Record<string, unknown>),
+        assigned_zone_id: mapped[0]?.zone_id ?? (rest.assigned_zone_id as number | null) ?? null,
+        assigned_zone_ids: mapped.map((m) => m.zone_id),
+        assigned_zone_name: mapped.length > 0 ? mapped.map((m) => m.zone_name).join(', ') : null,
+        assigned_zone_names: mapped.map((m) => m.zone_name),
+        assigned_zone_code: mapped.length > 0 ? mapped.map((m) => m.zone_code).join(', ') : null,
+        assigned_zone_codes: mapped.map((m) => m.zone_code),
+        has_credentials: Boolean(auth_credentials_enc),
+      };
+    });
+    const latestSummary = mode === 'LIVE' ? getLatestLiveTelemetrySummary('LIVE') : null;
+    const latestTagIds = latestSummary ? latestSummary.tagIds : null;
+    const allBeacons = db.prepare('SELECT * FROM beacons WHERE data_mode = ?').all(mode) as Array<Record<string, unknown>>;
+    const beacons =
+      latestTagIds && latestTagIds.size > 0
+        ? allBeacons.filter((b) => latestTagIds.has(String(b.beacon_id)))
+        : allBeacons;
+    const openAnomalies = db
+      .prepare(
+        `SELECT an.*, z.name as current_zone_name FROM anomalies an
+         LEFT JOIN zones z ON z.id = an.current_zone_id
+         WHERE an.data_mode = ? AND an.status IN ('Open', 'Acknowledged', 'Under Investigation')
+         ORDER BY an.detection_ts_utc DESC`
+      )
+      .all(mode) as Array<Record<string, unknown>>;
+    const etas = db
+      .prepare(
+        `SELECT e.*, z.name as current_zone_name FROM eta_predictions e
+         LEFT JOIN zones z ON z.id = e.current_zone_id
+         WHERE e.data_mode = ?`
+      )
+      .all(mode) as Array<Record<string, unknown>>;
+    const alerts = db
+      .prepare("SELECT * FROM alerts WHERE data_mode = ? AND status != 'Resolved' ORDER BY created_at_utc DESC LIMIT 12")
+      .all(mode);
+    const recentEvents = db
+      .prepare(
+        `SELECT n.*, z.name as estimated_zone_name, pz.name as previous_zone_name
+         FROM normalized_events n
+         LEFT JOIN zones z ON z.id = n.estimated_zone_id
+         LEFT JOIN zones pz ON pz.id = n.previous_zone_id
+         WHERE n.data_mode = ?
+         ORDER BY n.ts_utc DESC LIMIT 15`
+      )
+      .all(mode);
+
+    const activeAssets = assets.filter((a) => a.last_seen_utc !== null);
+    const zoneCounts: Record<string, number> = {};
+    for (const z of zones) {
+      zoneCounts[String(z.name)] = assets.filter((a) => a.current_zone_id === z.id).length;
+    }
+
+    const avgDwellSec =
+      assets.length > 0
+        ? Math.round(
+            assets.reduce((acc, a) => {
+              const entered = a.zone_entered_at_utc ? new Date(String(a.zone_entered_at_utc)).getTime() : 0;
+              return acc + (entered > 0 ? Math.max(0, (Date.now() - entered) / 1000) : 0);
+            }, 0) / assets.length
+          )
+        : 0;
+
+    // Dwell time by zone from movement_history + current states
+    const dwellByZone = zones.map((z) => {
+      const hist = db
+        .prepare('SELECT AVG(dwell_in_prev_sec) as avg_d FROM movement_history WHERE from_zone_id = ? AND data_mode = ? AND dwell_in_prev_sec > 0')
+        .get(z.id, mode) as { avg_d: number | null };
+      const currInZone = assets.filter((a) => a.current_zone_id === z.id);
+      const currAvg =
+        currInZone.length > 0
+          ? currInZone.reduce((s, a) => {
+              const t = a.zone_entered_at_utc ? (Date.now() - new Date(String(a.zone_entered_at_utc)).getTime()) / 1000 : 0;
+              return s + Math.max(0, t);
+            }, 0) / currInZone.length
+          : 0;
+      return {
+        zone: String(z.name),
+        avgDwellSec: Math.round(hist.avg_d ?? currAvg),
+        expectedDwellSec: Number(z.expected_dwell_sec),
+        assetCount: currInZone.length,
+      };
+    });
+
+    // Anomalies by category
+    const allAnoms = db
+      .prepare('SELECT anomaly_type, COUNT(*) as count FROM anomalies WHERE data_mode = ? GROUP BY anomaly_type')
+      .all(mode) as Array<{ anomaly_type: string; count: number }>;
+
+    // Movement timeline buckets (last 12 intervals)
+    const moves = db
+      .prepare(
+        `SELECT m.*, fz.name as from_zone_name, tz.name as to_zone_name
+         FROM movement_history m
+         LEFT JOIN zones fz ON fz.id = m.from_zone_id
+         LEFT JOIN zones tz ON tz.id = m.to_zone_id
+         WHERE m.data_mode = ?
+         ORDER BY m.transition_ts_utc DESC LIMIT 30`
+      )
+      .all(mode);
+
+    const rawRecentObs = db
+      .prepare(
+        `SELECT r.id, r.beacon_id, r.gateway_id, r.ts_utc, r.raw_timestamp, r.rssi_dbm, r.battery, r.temp_c, r.tag_type, r.source_endpoint, r.is_test_packet
+         FROM raw_ble_observations r
+         INNER JOIN (
+           SELECT beacon_id, MAX(id) as max_id
+           FROM raw_ble_observations
+           WHERE data_mode = ? AND is_duplicate = 0
+           GROUP BY beacon_id
+         ) latest ON latest.max_id = r.id
+         ORDER BY r.ts_utc DESC`
+      )
+      .all(mode) as Array<Record<string, unknown>>;
+
+    const recentObservations = rawRecentObs
+      .filter((o) => {
+        if (mode === 'LIVE' && isGatewayIgnored(String(o.gateway_id))) return false;
+        if (latestSummary?.gatewayId && String(o.gateway_id) !== latestSummary.gatewayId) return false;
+        if (latestTagIds && latestTagIds.size > 0 && !latestTagIds.has(String(o.beacon_id))) return false;
+        return true;
+      })
+      .slice(0, 12);
+
+    const activeGatewaysCount = gateways.filter((g) => String(g.status).toUpperCase() === 'ONLINE').length;
+    const offlineGatewaysCount = gateways.length - activeGatewaysCount;
+    const lastPacketAtUtc =
+      latestSummary?.receivedAtUtc || (recentObservations.length > 0 ? String(recentObservations[0].ts_utc) : null);
+
+    const kpis = {
+      totalAssets: assets.length,
+      activeAssets: activeAssets.length,
+      inReceiving: zoneCounts['Receiving'] ?? 0,
+      inStorage: zoneCounts['Storage'] ?? 0,
+      inDispatch: zoneCounts['Dispatch'] ?? 0,
+      activeGateways: activeGatewaysCount,
+      offlineGateways: offlineGatewaysCount,
+      totalGateways: gateways.length,
+      activeBeacons: beacons.filter((b) => b.status === 'Active' || b.status === 'Low Battery').length,
+      totalBeacons: beacons.length,
+      latestGatewayId: latestSummary?.gatewayId ?? null,
+      latestRawDmacCount: latestSummary?.rawDmacCount ?? beacons.length,
+      latestUniqueDmacCount: latestSummary?.uniqueDmacCount ?? beacons.length,
+      openAnomalies: openAnomalies.length,
+      delayedAssets: etas.filter((e) => !e.is_data_insufficient && (e.delay_risk === 'High' || (e.sla_status !== 'On Track' && e.sla_status !== 'Data Insufficient'))).length,
+      avgDwellSec,
+      lastPacketAtUtc,
+    };
+
+    const workflowStats = {
+      completed: assets.filter((a) => a.current_zone_name === 'Dispatch').length,
+      inProgress: assets.filter((a) => a.current_zone_name === 'Receiving' || a.current_zone_name === 'Storage').length,
+      delayed: etas.filter((e) => !e.is_data_insufficient && e.delay_risk === 'High').length,
+      anomalous: assets.filter((a) => a.anomaly_status === 'Anomaly' || a.anomaly_status === 'Critical').length,
+    };
+
+    res.json({
+      dataMode: mode,
+      kpis,
+      zoneDistribution: Object.entries(zoneCounts).map(([name, count]) => ({ name, count })),
+      dwellByZone,
+      anomaliesByCategory: allAnoms,
+      workflowStats,
+      etas,
+      gateways,
+      beacons,
+      recentObservations,
+      recentActivity: recentEvents,
+      movementTimeline: moves,
+      alerts,
+      openAnomalies,
+      dataSufficiency: gatewayApiService.getDataSufficiencyReport(mode),
+      gatewayApiEndpoints: gatewayApiService.getAllEndpointStatuses(),
+      simulator: null,
+    });
+  });
+
+  // ---------------- ASSETS ----------------
+  router.get('/assets', (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const rows = db
+      .prepare(
+        `SELECT a.*, z.name as current_zone_name, z.zone_code as current_zone_code,
+                pz.name as previous_zone_name, w.name as workflow_name,
+                s.zone_probabilities_json, s.dwell_sec
+         FROM assets a
+         LEFT JOIN zones z ON z.id = a.current_zone_id
+         LEFT JOIN zones pz ON pz.id = a.previous_zone_id
+         LEFT JOIN workflows w ON w.id = a.workflow_id
+         LEFT JOIN asset_zone_states s ON s.asset_id = a.asset_id AND s.data_mode = a.data_mode
+         WHERE a.data_mode = ?
+         ORDER BY a.asset_id ASC`
+      )
+      .all(mode) as Array<Record<string, unknown>>;
+
+    const enriched = rows.map((r) => {
+      const enteredMs = r.zone_entered_at_utc ? new Date(String(r.zone_entered_at_utc)).getTime() : 0;
+      const computedDwell = enteredMs > 0 ? Math.max(0, Math.round((Date.now() - enteredMs) / 1000)) : 0;
+      return {
+        ...r,
+        dwell_sec: computedDwell,
+        is_shared_beacon_allowed: Boolean(r.is_shared_beacon_allowed),
+        zone_probabilities: r.zone_probabilities_json ? JSON.parse(String(r.zone_probabilities_json)) : {},
+      };
+    });
+    res.json({ assets: enriched });
+  });
+
+  router.get('/assets/:assetId', (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const { assetId } = req.params;
+    const asset = db
+      .prepare(
+        `SELECT a.*, z.name as current_zone_name, pz.name as previous_zone_name, w.name as workflow_name,
+                w.expected_sequence_json, s.zone_probabilities_json
+         FROM assets a
+         LEFT JOIN zones z ON z.id = a.current_zone_id
+         LEFT JOIN zones pz ON pz.id = a.previous_zone_id
+         LEFT JOIN workflows w ON w.id = a.workflow_id
+         LEFT JOIN asset_zone_states s ON s.asset_id = a.asset_id AND s.data_mode = a.data_mode
+         WHERE a.asset_id = ? AND a.data_mode = ?`
+      )
+      .get(assetId, mode) as Record<string, unknown> | undefined;
+
+    if (!asset) return res.status(404).json({ error: 'Asset not found' });
+
+    const movements = db
+      .prepare(
+        `SELECT m.*, fz.name as from_zone_name, tz.name as to_zone_name
+         FROM movement_history m
+         LEFT JOIN zones fz ON fz.id = m.from_zone_id
+         LEFT JOIN zones tz ON tz.id = m.to_zone_id
+         WHERE m.asset_id = ? AND m.data_mode = ?
+         ORDER BY m.transition_ts_utc DESC LIMIT 50`
+      )
+      .all(assetId, mode);
+
+    const anomalies = db
+      .prepare(
+        `SELECT an.*, cz.name as current_zone_name, ez.name as expected_zone_name
+         FROM anomalies an
+         LEFT JOIN zones cz ON cz.id = an.current_zone_id
+         LEFT JOIN zones ez ON ez.id = an.expected_zone_id
+         WHERE an.asset_id = ? AND an.data_mode = ?
+         ORDER BY an.detection_ts_utc DESC LIMIT 25`
+      )
+      .all(assetId, mode);
+
+    const eta = db
+      .prepare('SELECT * FROM eta_predictions WHERE asset_id = ? AND data_mode = ?')
+      .get(assetId, mode);
+
+    const alerts = db
+      .prepare('SELECT * FROM alerts WHERE asset_id = ? AND data_mode = ? ORDER BY created_at_utc DESC LIMIT 20')
+      .all(assetId, mode);
+
+    const recentRssi = asset.beacon_id
+      ? db
+          .prepare(
+            `SELECT beacon_id, gateway_id, ts_utc, raw_timestamp, rssi_dbm, accel_x, accel_y, accel_z, temp_c, battery, source_endpoint, payload_json
+             FROM raw_ble_observations WHERE beacon_id = ? AND data_mode = ?
+             ORDER BY ts_utc DESC LIMIT 40`
+          )
+          .all(asset.beacon_id, mode)
+      : [];
+
+    const enteredMs = asset.zone_entered_at_utc ? new Date(String(asset.zone_entered_at_utc)).getTime() : 0;
+    const dwellSec = enteredMs > 0 ? Math.max(0, Math.round((Date.now() - enteredMs) / 1000)) : 0;
+
+    res.json({
+      asset: {
+        ...asset,
+        dwell_sec: dwellSec,
+        zone_probabilities: asset.zone_probabilities_json ? JSON.parse(String(asset.zone_probabilities_json)) : {},
+        expected_sequence: asset.expected_sequence_json ? JSON.parse(String(asset.expected_sequence_json)) : ['Receiving', 'Storage', 'Dispatch'],
+      },
+      movements,
+      anomalies,
+      eta,
+      alerts,
+      recentRssi,
+    });
+  });
+
+  router.post('/assets', requirePermission('write:assets'), async (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const { asset_id, name, asset_type, beacon_id, workflow_id, is_shared_beacon_allowed } = req.body || {};
+    if (!asset_id || !name || !asset_type) {
+      return res.status(400).json({ error: 'asset_id, name, and asset_type are required' });
+    }
+    const normalizedBeaconId = beacon_id ? normalizeHardwareId(beacon_id) : null;
+
+    if (normalizedBeaconId && !is_shared_beacon_allowed) {
+      const conflict = db
+        .prepare('SELECT asset_id FROM assets WHERE beacon_id = ? AND data_mode = ?')
+        .get(normalizedBeaconId, mode) as { asset_id: string } | undefined;
+      if (conflict) {
+        return res.status(409).json({ error: `Beacon ${normalizedBeaconId} is already assigned to ${conflict.asset_id}` });
+      }
+    }
+
+    const defaultWf = workflow_id
+      ? workflow_id
+      : (db.prepare('SELECT id FROM workflows WHERE data_mode = ? LIMIT 1').get(mode) as { id: number } | undefined)?.id ?? null;
+
+    try {
+      const now = new Date().toISOString();
+      db.prepare(
+        `INSERT INTO assets (asset_id, name, asset_type, beacon_id, workflow_id, is_shared_beacon_allowed, data_mode, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(String(asset_id).trim(), String(name).trim(), asset_type, normalizedBeaconId, defaultWf, is_shared_beacon_allowed ? 1 : 0, mode, now);
+
+      if (mode === 'LIVE' && normalizedBeaconId) {
+        const recentObs = db
+          .prepare(
+            `SELECT * FROM raw_ble_observations WHERE beacon_id = ? AND data_mode = 'LIVE' AND is_duplicate = 0 ORDER BY ts_utc DESC LIMIT 1`
+          )
+          .get(normalizedBeaconId) as Record<string, unknown> | undefined;
+        if (recentObs) {
+          await processObservation(
+            {
+              beacon_id: String(recentObs.beacon_id),
+              gateway_id: String(recentObs.gateway_id),
+              ts_utc: String(recentObs.ts_utc),
+              raw_timestamp: recentObs.raw_timestamp ? String(recentObs.raw_timestamp) : undefined,
+              rssi_dbm: Number(recentObs.rssi_dbm),
+              battery: recentObs.battery !== null ? Number(recentObs.battery) : undefined,
+              temp_c: recentObs.temp_c !== null ? Number(recentObs.temp_c) : undefined,
+              skip_exact_duplicate: false,
+              is_historical_backfill: true,
+              source_endpoint: recentObs.source_endpoint ? String(recentObs.source_endpoint) : 'asset_bind_sync',
+            },
+            'LIVE'
+          );
+        }
+      }
+
+      logAudit({ user: req.user, action: 'CREATE_ASSET', resourceType: 'asset', resourceId: asset_id, details: { name, asset_type, beacon_id: normalizedBeaconId }, ip: req.ip, dataMode: mode });
+      const created = db.prepare('SELECT * FROM assets WHERE asset_id = ? AND data_mode = ?').get(asset_id, mode);
+      res.status(201).json({ asset: created });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to create asset' });
+    }
+  });
+
+  router.put('/assets/:assetId', requirePermission('write:assets'), async (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const { assetId } = req.params;
+    const { name, asset_type, beacon_id, workflow_id, is_shared_beacon_allowed } = req.body || {};
+    const normalizedBeaconId = beacon_id ? normalizeHardwareId(beacon_id) : null;
+
+    if (normalizedBeaconId && !is_shared_beacon_allowed) {
+      const conflict = db
+        .prepare('SELECT asset_id FROM assets WHERE beacon_id = ? AND data_mode = ? AND asset_id != ?')
+        .get(normalizedBeaconId, mode, assetId) as { asset_id: string } | undefined;
+      if (conflict) {
+        return res.status(409).json({ error: `Beacon ${normalizedBeaconId} is already assigned to ${conflict.asset_id}` });
+      }
+    }
+
+    db.prepare(
+      `UPDATE assets SET
+         name = COALESCE(?, name),
+         asset_type = COALESCE(?, asset_type),
+         beacon_id = ?,
+         workflow_id = COALESCE(?, workflow_id),
+         is_shared_beacon_allowed = COALESCE(?, is_shared_beacon_allowed)
+       WHERE asset_id = ? AND data_mode = ?`
+    ).run(
+      name ?? null,
+      asset_type ?? null,
+      beacon_id === undefined ? null : normalizedBeaconId,
+      workflow_id ?? null,
+      is_shared_beacon_allowed === undefined ? null : is_shared_beacon_allowed ? 1 : 0,
+      assetId,
+      mode
+    );
+
+    if (mode === 'LIVE' && normalizedBeaconId) {
+      const recentObs = db
+        .prepare(
+          `SELECT * FROM raw_ble_observations WHERE beacon_id = ? AND data_mode = 'LIVE' AND is_duplicate = 0 ORDER BY ts_utc DESC LIMIT 1`
+        )
+        .get(normalizedBeaconId) as Record<string, unknown> | undefined;
+      if (recentObs) {
+        await processObservation(
+          {
+            beacon_id: String(recentObs.beacon_id),
+            gateway_id: String(recentObs.gateway_id),
+            ts_utc: String(recentObs.ts_utc),
+            raw_timestamp: recentObs.raw_timestamp ? String(recentObs.raw_timestamp) : undefined,
+            rssi_dbm: Number(recentObs.rssi_dbm),
+            battery: recentObs.battery !== null ? Number(recentObs.battery) : undefined,
+            temp_c: recentObs.temp_c !== null ? Number(recentObs.temp_c) : undefined,
+            skip_exact_duplicate: false,
+            is_historical_backfill: true,
+            source_endpoint: recentObs.source_endpoint ? String(recentObs.source_endpoint) : 'asset_bind_sync',
+          },
+          'LIVE'
+        );
+      }
+    }
+
+    logAudit({ user: req.user, action: 'UPDATE_ASSET', resourceType: 'asset', resourceId: assetId, details: req.body, ip: req.ip, dataMode: mode });
+    const updated = db.prepare('SELECT * FROM assets WHERE asset_id = ? AND data_mode = ?').get(assetId, mode);
+    res.json({ asset: updated });
+  });
+
+  router.delete('/assets/:assetId', requirePermission('write:assets'), (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const { assetId } = req.params;
+    db.prepare('DELETE FROM assets WHERE asset_id = ? AND data_mode = ?').run(assetId, mode);
+    logAudit({ user: req.user, action: 'DELETE_ASSET', resourceType: 'asset', resourceId: assetId, ip: req.ip, dataMode: mode });
+    res.json({ deleted: true });
+  });
+
+  // ---------------- ZONES ----------------
+  router.get('/zones', (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const zones = db.prepare('SELECT * FROM zones WHERE data_mode = ? ORDER BY zone_code ASC').all(mode) as Array<Record<string, unknown>>;
+    const enriched = zones.map((z) => {
+      const gws = db
+        .prepare(
+          `SELECT DISTINCT gateway_id FROM (
+             SELECT gateway_id FROM gateway_zones WHERE zone_id = ? AND data_mode = ?
+             UNION
+             SELECT gateway_id FROM gateways WHERE assigned_zone_id = ? AND data_mode = ?
+           ) ORDER BY gateway_id ASC`
+        )
+        .all(z.id, mode, z.id, mode) as Array<{ gateway_id: string }>;
+      const assets = db
+        .prepare('SELECT asset_id FROM assets WHERE current_zone_id = ? AND data_mode = ?')
+        .all(z.id, mode) as Array<{ asset_id: string }>;
+      return {
+        ...z,
+        gateways: gws.map((g) => g.gateway_id),
+        gateway_count: gws.length,
+        asset_count: assets.length,
+        assets: assets.map((a) => a.asset_id),
+      };
+    });
+    res.json({ zones: enriched });
+  });
+
+  router.post('/zones', requirePermission('write:zones'), (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const { zone_code, name, description, zone_type, expected_dwell_sec, max_dwell_sec, status, layout_x, layout_y, layout_w, layout_h } = req.body || {};
+    if (!zone_code || !name) return res.status(400).json({ error: 'zone_code and name are required' });
+    try {
+      const now = new Date().toISOString();
+      const result = db
+        .prepare(
+          `INSERT INTO zones (zone_code, name, description, zone_type, expected_dwell_sec, max_dwell_sec, status, layout_x, layout_y, layout_w, layout_h, data_mode, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          String(zone_code).trim(),
+          String(name).trim(),
+          description || '',
+          zone_type || 'Other',
+          Number(expected_dwell_sec || 180),
+          Number(max_dwell_sec || 360),
+          status || 'Active',
+          Number(layout_x ?? 10),
+          Number(layout_y ?? 10),
+          Number(layout_w ?? 25),
+          Number(layout_h ?? 40),
+          mode,
+          now
+        );
+      logAudit({ user: req.user, action: 'CREATE_ZONE', resourceType: 'zone', resourceId: zone_code, details: req.body, ip: req.ip, dataMode: mode });
+      const created = db.prepare('SELECT * FROM zones WHERE id = ?').get(result.lastInsertRowid);
+      res.status(201).json({ zone: created });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to create zone' });
+    }
+  });
+
+  router.put('/zones/:id', requirePermission('write:zones'), (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const id = Number(req.params.id);
+    const { name, description, zone_type, expected_dwell_sec, max_dwell_sec, status, layout_x, layout_y, layout_w, layout_h, gateway_ids } = req.body || {};
+
+    db.prepare(
+      `UPDATE zones SET
+         name = COALESCE(?, name),
+         description = COALESCE(?, description),
+         zone_type = COALESCE(?, zone_type),
+         expected_dwell_sec = COALESCE(?, expected_dwell_sec),
+         max_dwell_sec = COALESCE(?, max_dwell_sec),
+         status = COALESCE(?, status),
+         layout_x = COALESCE(?, layout_x),
+         layout_y = COALESCE(?, layout_y),
+         layout_w = COALESCE(?, layout_w),
+         layout_h = COALESCE(?, layout_h)
+       WHERE id = ? AND data_mode = ?`
+    ).run(
+      name ?? null,
+      description ?? null,
+      zone_type ?? null,
+      expected_dwell_sec ?? null,
+      max_dwell_sec ?? null,
+      status ?? null,
+      layout_x ?? null,
+      layout_y ?? null,
+      layout_w ?? null,
+      layout_h ?? null,
+      id,
+      mode
+    );
+
+    if (Array.isArray(gateway_ids)) {
+      const now = new Date().toISOString();
+      const tx = db.transaction(() => {
+        db.prepare('DELETE FROM gateway_zones WHERE zone_id = ? AND data_mode = ?').run(id, mode);
+        const ins = db.prepare(
+          'INSERT OR IGNORE INTO gateway_zones (gateway_id, zone_id, data_mode, created_at) VALUES (?, ?, ?, ?)'
+        );
+        for (const gwId of gateway_ids) {
+          const cleanGw = String(gwId || '').trim();
+          if (cleanGw) ins.run(cleanGw, id, mode, now);
+        }
+        // Keep legacy assigned_zone_id synchronized to each gateway's primary mapped zone
+        db.prepare(
+          `UPDATE gateways
+           SET assigned_zone_id = (
+             SELECT gz.zone_id FROM gateway_zones gz
+             WHERE gz.gateway_id = gateways.gateway_id AND gz.data_mode = gateways.data_mode
+             ORDER BY gz.zone_id ASC LIMIT 1
+           )
+           WHERE data_mode = ?`
+        ).run(mode);
+      });
+      tx();
+    }
+
+    logAudit({ user: req.user, action: 'UPDATE_ZONE', resourceType: 'zone', resourceId: String(id), details: req.body, ip: req.ip, dataMode: mode });
+    const updated = db.prepare('SELECT * FROM zones WHERE id = ?').get(id);
+    res.json({ zone: updated });
+  });
+
+  router.delete('/zones/:id', requirePermission('write:zones'), (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const id = Number(req.params.id);
+    db.prepare('DELETE FROM zones WHERE id = ? AND data_mode = ?').run(id, mode);
+    logAudit({ user: req.user, action: 'DELETE_ZONE', resourceType: 'zone', resourceId: String(id), ip: req.ip, dataMode: mode });
+    res.json({ deleted: true });
+  });
+
+  // ---------------- GATEWAYS ----------------
+  router.get('/gateways', (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const rows = db
+      .prepare('SELECT g.* FROM gateways g WHERE g.data_mode = ? ORDER BY g.gateway_id ASC')
+      .all(mode) as Array<Record<string, unknown>>;
+    const gwZonesMap = getGatewayZonesMap(mode);
+
+    const safe = rows.map(({ auth_credentials_enc, ...rest }) => {
+      const mapped = gwZonesMap.get(String(rest.gateway_id)) || [];
+      return {
+        ...rest,
+        assigned_zone_id: mapped[0]?.zone_id ?? (rest.assigned_zone_id as number | null) ?? null,
+        assigned_zone_ids: mapped.map((m) => m.zone_id),
+        assigned_zone_name: mapped.length > 0 ? mapped.map((m) => m.zone_name).join(', ') : null,
+        assigned_zone_names: mapped.map((m) => m.zone_name),
+        assigned_zone_code: mapped.length > 0 ? mapped.map((m) => m.zone_code).join(', ') : null,
+        assigned_zone_codes: mapped.map((m) => m.zone_code),
+        has_credentials: Boolean(auth_credentials_enc),
+      };
+    });
+    res.json({ gateways: safe });
+  });
+
+  router.get('/gateways/:gatewayId/details', (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const { gatewayId } = req.params;
+    const gw = db
+      .prepare('SELECT g.* FROM gateways g WHERE g.gateway_id = ? AND g.data_mode = ?')
+      .get(gatewayId, mode) as Record<string, unknown> | undefined;
+
+    if (!gw) return res.status(404).json({ error: 'Gateway not found' });
+    const { auth_credentials_enc, ...safeGw } = gw;
+    const mapped = getGatewayZonesMap(mode).get(String(safeGw.gateway_id)) || [];
+
+    const gwSnap = mode === 'LIVE' ? getLatestLiveTagSnapshots()[String(safeGw.gateway_id)] : undefined;
+    const gwLatestTags = gwSnap ? new Set(gwSnap.tag_ids) : null;
+
+    const rawGwObs = db
+      .prepare(
+        `SELECT * FROM raw_ble_observations WHERE gateway_id = ? AND data_mode = ?
+         ORDER BY ts_utc DESC LIMIT 200`
+      )
+      .all(gatewayId, mode) as Array<Record<string, unknown>>;
+
+    const recentObservations = (
+      gwLatestTags && gwLatestTags.size > 0
+        ? rawGwObs.filter((o) => gwLatestTags.has(String(o.beacon_id)))
+        : rawGwObs
+    ).slice(0, 40);
+
+    const rawDetectedBeacons = db
+      .prepare(
+        `SELECT beacon_id, COUNT(*) as obs_count, AVG(rssi_dbm) as avg_rssi, MAX(ts_utc) as last_seen
+         FROM raw_ble_observations WHERE gateway_id = ? AND data_mode = ?
+         GROUP BY beacon_id ORDER BY last_seen DESC`
+      )
+      .all(gatewayId, mode) as Array<Record<string, unknown>>;
+
+    const detectedBeacons =
+      gwLatestTags && gwLatestTags.size > 0
+        ? rawDetectedBeacons.filter((b) => gwLatestTags.has(String(b.beacon_id)))
+        : rawDetectedBeacons;
+
+    const connectionLogs = db
+      .prepare(
+        `SELECT * FROM gateway_connection_logs
+         WHERE gateway_id = ? AND data_mode = ?
+         ORDER BY created_at_utc DESC LIMIT 40`
+      )
+      .all(gatewayId, mode);
+
+    res.json({
+      gateway: {
+        ...safeGw,
+        assigned_zone_id: mapped[0]?.zone_id ?? (safeGw.assigned_zone_id as number | null) ?? null,
+        assigned_zone_ids: mapped.map((m) => m.zone_id),
+        assigned_zone_name: mapped.length > 0 ? mapped.map((m) => m.zone_name).join(', ') : null,
+        assigned_zone_names: mapped.map((m) => m.zone_name),
+        assigned_zone_code: mapped.length > 0 ? mapped.map((m) => m.zone_code).join(', ') : null,
+        assigned_zone_codes: mapped.map((m) => m.zone_code),
+        has_credentials: Boolean(auth_credentials_enc),
+      },
+      recentObservations,
+      detectedBeacons,
+      connectionLogs,
+    });
+  });
+
+  router.post('/gateways', requirePermission('write:gateways'), (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const b = req.body || {};
+    if (!b.gateway_id || !b.name || !b.ip_address) {
+      return res.status(400).json({ error: 'gateway_id, name, and ip_address are required' });
+    }
+    const cleanGatewayId = normalizeHardwareId(b.gateway_id);
+    const duplicate = db
+      .prepare('SELECT gateway_id FROM gateways WHERE UPPER(gateway_id) = UPPER(?) AND data_mode = ?')
+      .get(cleanGatewayId, mode) as { gateway_id: string } | undefined;
+    if (duplicate) {
+      return res.status(409).json({
+        error: `Gateway "${duplicate.gateway_id}" is already registered in ${mode} mode. Edit or connect the existing gateway from the table, or use a unique Gateway ID.`,
+      });
+    }
+    try {
+      const now = new Date().toISOString();
+      const encCreds = b.credentials ? encryptCredential(String(b.credentials)) : '';
+      const initialStatus = mode === 'LIVE' ? 'UNKNOWN' : 'Offline';
+      const requestedZoneIds: number[] = Array.isArray(b.assigned_zone_ids)
+        ? b.assigned_zone_ids.map((id: unknown) => Number(id))
+        : b.assigned_zone_id
+        ? [Number(b.assigned_zone_id)]
+        : [];
+      db.prepare(
+        `INSERT INTO gateways (gateway_id, name, location, ip_address, protocol, port, auth_type, auth_credentials_enc, mqtt_broker, mqtt_topic, http_endpoint, timeout_ms, refresh_interval_ms, heartbeat_interval_ms, assigned_zone_id, status, auto_reconnect, firmware_version, layout_x, layout_y, data_mode, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        cleanGatewayId,
+        String(b.name).trim(),
+        String(b.location || '').trim(),
+        String(b.ip_address).trim(),
+        b.protocol || 'MQTT',
+        Number(b.port || 1883),
+        b.auth_type || 'none',
+        encCreds,
+        b.mqtt_broker || null,
+        b.mqtt_topic || null,
+        b.http_endpoint || null,
+        Number(b.timeout_ms || 5000),
+        Number(b.refresh_interval_ms || 2000),
+        Number(b.heartbeat_interval_ms || 15000),
+        requestedZoneIds[0] ?? null,
+        initialStatus,
+        b.auto_reconnect === false || b.auto_reconnect === 0 ? 0 : 1,
+        b.firmware_version || null,
+        Number(b.layout_x ?? 50),
+        Number(b.layout_y ?? 25),
+        mode,
+        now
+      );
+      if (mode === 'LIVE') removeIgnoredGatewayId(cleanGatewayId);
+      syncGatewayZones(cleanGatewayId, requestedZoneIds, mode);
+      if (mode === 'LIVE') {
+        db.prepare(
+          `INSERT INTO gateway_connection_logs (gateway_id, event_type, status, message, data_mode, created_at_utc)
+           VALUES (?, 'REGISTERED', 'UNKNOWN', ?, 'LIVE', ?)`
+        ).run(cleanGatewayId, `Gateway registered (${b.protocol || 'MQTT'}) — verification pending`, now);
+      }
+      logAudit({ user: req.user, action: 'CREATE_GATEWAY', resourceType: 'gateway', resourceId: cleanGatewayId, details: { name: b.name, protocol: b.protocol, assigned_zone_ids: requestedZoneIds }, ip: req.ip, dataMode: mode });
+      const created = db.prepare('SELECT * FROM gateways WHERE gateway_id = ? AND data_mode = ?').get(cleanGatewayId, mode) as Record<string, unknown>;
+      const { auth_credentials_enc, ...safe } = created;
+      const mapped = getGatewayZonesMap(mode).get(cleanGatewayId) || [];
+      res.status(201).json({
+        gateway: {
+          ...safe,
+          assigned_zone_ids: mapped.map((m) => m.zone_id),
+          assigned_zone_names: mapped.map((m) => m.zone_name),
+          assigned_zone_name: mapped.length > 0 ? mapped.map((m) => m.zone_name).join(', ') : null,
+          has_credentials: Boolean(auth_credentials_enc),
+        },
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to create gateway' });
+    }
+  });
+
+  router.put('/gateways/:gatewayId', requirePermission('write:gateways'), (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const { gatewayId } = req.params;
+    const existing = db
+      .prepare('SELECT * FROM gateways WHERE gateway_id = ? AND data_mode = ?')
+      .get(gatewayId, mode) as Record<string, unknown> | undefined;
+    if (!existing) {
+      return res.status(404).json({ error: `Gateway ${gatewayId} not found` });
+    }
+
+    const b = req.body || {};
+    const encCreds = b.credentials ? encryptCredential(String(b.credentials)) : null;
+    const nextMqttBroker = 'mqtt_broker' in b ? (b.mqtt_broker || null) : (existing.mqtt_broker as string | null);
+    const nextMqttTopic = 'mqtt_topic' in b ? (b.mqtt_topic || null) : (existing.mqtt_topic as string | null);
+    const nextHttpEndpoint = 'http_endpoint' in b ? (b.http_endpoint || null) : (existing.http_endpoint as string | null);
+
+    const existingZoneIds = (getGatewayZonesMap(mode).get(gatewayId) || []).map((z) => z.zone_id);
+    const hasZoneUpdate =
+      Array.isArray(b.assigned_zone_ids) ||
+      'add_zone_id' in b ||
+      'remove_zone_id' in b ||
+      'assigned_zone_id' in b;
+
+    let targetZoneIds = [...existingZoneIds];
+    if (Array.isArray(b.assigned_zone_ids)) {
+      targetZoneIds = b.assigned_zone_ids.map((id: unknown) => Number(id));
+    } else if ('add_zone_id' in b && b.add_zone_id) {
+      targetZoneIds = Array.from(new Set([...existingZoneIds, Number(b.add_zone_id)]));
+    } else if ('remove_zone_id' in b && b.remove_zone_id) {
+      const rem = Number(b.remove_zone_id);
+      targetZoneIds = existingZoneIds.filter((id) => id !== rem);
+    } else if ('assigned_zone_id' in b) {
+      targetZoneIds = b.assigned_zone_id ? [Number(b.assigned_zone_id)] : [];
+    }
+
+    db.prepare(
+      `UPDATE gateways SET
+         name = COALESCE(?, name),
+         location = COALESCE(?, location),
+         ip_address = COALESCE(?, ip_address),
+         protocol = COALESCE(?, protocol),
+         port = COALESCE(?, port),
+         auth_type = COALESCE(?, auth_type),
+         auth_credentials_enc = COALESCE(?, auth_credentials_enc),
+         mqtt_broker = ?,
+         mqtt_topic = ?,
+         http_endpoint = ?,
+         timeout_ms = COALESCE(?, timeout_ms),
+         refresh_interval_ms = COALESCE(?, refresh_interval_ms),
+         heartbeat_interval_ms = COALESCE(?, heartbeat_interval_ms),
+         auto_reconnect = COALESCE(?, auto_reconnect),
+         layout_x = COALESCE(?, layout_x),
+         layout_y = COALESCE(?, layout_y)
+       WHERE gateway_id = ? AND data_mode = ?`
+    ).run(
+      b.name ?? null,
+      b.location ?? null,
+      b.ip_address ?? null,
+      b.protocol ?? null,
+      b.port ? Number(b.port) : null,
+      b.auth_type ?? null,
+      encCreds,
+      nextMqttBroker,
+      nextMqttTopic,
+      nextHttpEndpoint,
+      b.timeout_ms ? Number(b.timeout_ms) : null,
+      b.refresh_interval_ms ? Number(b.refresh_interval_ms) : null,
+      b.heartbeat_interval_ms ? Number(b.heartbeat_interval_ms) : null,
+      b.auto_reconnect === undefined ? null : b.auto_reconnect ? 1 : 0,
+      b.layout_x ?? null,
+      b.layout_y ?? null,
+      gatewayId,
+      mode
+    );
+
+    if (hasZoneUpdate) {
+      const syncedIds = syncGatewayZones(gatewayId, targetZoneIds, mode);
+      const changed =
+        syncedIds.length !== existingZoneIds.length ||
+        syncedIds.some((id, idx) => existingZoneIds[idx] !== id);
+      if (mode === 'LIVE' && changed) {
+        const mapped = getGatewayZonesMap(mode).get(gatewayId) || [];
+        logGatewayEvent({
+          gatewayId,
+          eventType: 'ZONE_ASSIGNED',
+          status: String(existing.status || 'UNKNOWN'),
+          message:
+            mapped.length > 0
+              ? `Assigned gateway ${gatewayId} to ${mapped.map((m) => `${m.zone_code} (${m.zone_name})`).join(', ')}`
+              : `Unassigned gateway ${gatewayId} from all zones`,
+          dataMode: 'LIVE',
+        });
+      }
+    }
+
+    logAudit({ user: req.user, action: 'UPDATE_GATEWAY', resourceType: 'gateway', resourceId: gatewayId, ip: req.ip, dataMode: mode });
+    const mapped = getGatewayZonesMap(mode).get(gatewayId) || [];
+    res.json({
+      updated: true,
+      assigned_zone_ids: mapped.map((m) => m.zone_id),
+      assigned_zone_names: mapped.map((m) => m.zone_name),
+    });
+  });
+
+  router.post('/gateways/:gatewayId/test', requirePermission('write:gateways'), async (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const { gatewayId } = req.params;
+    if (mode === 'DEMO') {
+      const gw = db.prepare("SELECT status FROM gateways WHERE gateway_id = ? AND data_mode = 'DEMO'").get(gatewayId) as { status: string } | undefined;
+      return res.json({
+        ok: gw?.status.toUpperCase() === 'ONLINE',
+        latencyMs: 12,
+        message: gw?.status.toUpperCase() === 'ONLINE' ? `Simulated gateway ${gatewayId} heartbeat healthy (DEMO DATA).` : `Simulated gateway ${gatewayId} is currently Offline.`,
+      });
+    }
+    const result = await liveManager.testConnection(gatewayId);
+    res.json(result);
+  });
+
+  router.post('/gateways/:gatewayId/connect', requirePermission('write:gateways'), async (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const { gatewayId } = req.params;
+    if (mode === 'DEMO') {
+      db.prepare("UPDATE gateways SET status = 'Online', last_heartbeat_utc = ?, connection_error = NULL WHERE gateway_id = ? AND data_mode = 'DEMO'").run(new Date().toISOString(), gatewayId);
+      return res.json({ status: 'Online', message: `Simulated gateway ${gatewayId} set to Online.` });
+    }
+    try {
+      const result = await liveManager.connectGateway(gatewayId);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Connect failed' });
+    }
+  });
+
+  router.post('/gateways/:gatewayId/reconnect', requirePermission('write:gateways'), async (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const { gatewayId } = req.params;
+    if (mode === 'DEMO') {
+      db.prepare("UPDATE gateways SET status = 'Online', last_heartbeat_utc = ?, connection_error = NULL WHERE gateway_id = ? AND data_mode = 'DEMO'").run(new Date().toISOString(), gatewayId);
+      return res.json({ status: 'Online', message: `Simulated gateway ${gatewayId} reconnected.` });
+    }
+    try {
+      const result = await liveManager.connectGateway(gatewayId);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Reconnect failed' });
+    }
+  });
+
+  router.post('/gateways/:gatewayId/test-heartbeat', requirePermission('write:gateways'), (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const { gatewayId } = req.params;
+    const gw = db.prepare('SELECT gateway_id, status, last_heartbeat_utc, last_data_utc, heartbeat_interval_ms FROM gateways WHERE gateway_id = ? AND data_mode = ?').get(gatewayId, mode) as
+      | { gateway_id: string; status: string; last_heartbeat_utc: string | null; last_data_utc: string | null; heartbeat_interval_ms: number }
+      | undefined;
+    if (!gw) return res.status(404).json({ error: 'Gateway not found' });
+    const latestMs = Math.max(
+      gw.last_heartbeat_utc ? new Date(gw.last_heartbeat_utc).getTime() : 0,
+      gw.last_data_utc ? new Date(gw.last_data_utc).getTime() : 0
+    );
+    const ageSec = latestMs > 0 ? Math.round((Date.now() - latestMs) / 1000) : null;
+    const timeoutSec = Math.max(30, Math.round(((gw.heartbeat_interval_ms || 15000) * 3) / 1000));
+    const healthy = ageSec !== null && ageSec <= timeoutSec && gw.status.toUpperCase() === 'ONLINE';
+    res.json({
+      ok: healthy,
+      status: gw.status,
+      lastHeartbeatAgeSec: ageSec,
+      timeoutThresholdSec: timeoutSec,
+      message: healthy
+        ? `Heartbeat active (${ageSec}s ago, timeout ${timeoutSec}s).`
+        : ageSec === null
+        ? `No heartbeat received yet from ${gatewayId}.`
+        : `Last heartbeat was ${ageSec}s ago (exceeds ${timeoutSec}s timeout).`,
+    });
+  });
+
+  router.post('/gateways/:gatewayId/disconnect', requirePermission('write:gateways'), (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const { gatewayId } = req.params;
+    if (mode === 'DEMO') {
+      db.prepare("UPDATE gateways SET status = 'Offline', connection_error = 'Manually disconnected in Demo Mode' WHERE gateway_id = ? AND data_mode = 'DEMO'").run(gatewayId);
+      return res.json({ status: 'Offline' });
+    }
+    liveManager.disconnectGateway(gatewayId);
+    res.json({ status: 'OFFLINE' });
+  });
+
+  router.delete('/gateways/:gatewayId', requirePermission('write:gateways'), (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const { gatewayId } = req.params;
+    if (mode === 'LIVE') {
+      liveManager.disconnectGateway(gatewayId);
+      addIgnoredGatewayId(gatewayId);
+      purgeLiveGatewayData(gatewayId);
+    } else {
+      db.prepare('DELETE FROM gateway_zones WHERE gateway_id = ? AND data_mode = ?').run(gatewayId, mode);
+      db.prepare('DELETE FROM gateways WHERE gateway_id = ? AND data_mode = ?').run(gatewayId, mode);
+      db.prepare('DELETE FROM gateway_connection_logs WHERE gateway_id = ? AND data_mode = ?').run(gatewayId, mode);
+    }
+    logAudit({ user: req.user, action: 'DELETE_GATEWAY', resourceType: 'gateway', resourceId: gatewayId, ip: req.ip, dataMode: mode });
+    res.json({ deleted: true });
+  });
+
+  // Operator-triggered GAO/BLE packet verification endpoint (strictly tagged as is_test_packet = 1)
+  router.post('/gateways/gao/test-packet', requirePermission('write:gateways'), async (req: AuthedRequest, res: Response) => {
+    try {
+      const { payload, gatewayId } = req.body || {};
+      const batch = normalizeGaoIngestion(payload ?? req.body, {
+        defaultGatewayId: typeof gatewayId === 'string' && gatewayId.trim() ? gatewayId.trim() : undefined,
+        isTestPacket: true,
+      });
+      if (batch.observations.length === 0) {
+        return res.status(400).json({
+          error: 'Could not extract any valid BLE observations (mac/beacon_id + numeric rssi -120..20 dBm) from payload.',
+        });
+      }
+      const results = [];
+      for (const obs of batch.observations) {
+        results.push(await processObservation(obs, 'LIVE'));
+      }
+      logAudit({
+        user: req.user,
+        action: 'TEST_GAO_INGEST_PACKET',
+        resourceType: 'gateway',
+        resourceId: batch.gatewayIds[0] || gatewayId || null,
+        details: { accepted: results.length, normalizedCount: batch.observations.length, is_test_packet: true },
+        ip: req.ip,
+        dataMode: 'LIVE',
+      });
+      return res.status(202).json({
+        ok: true,
+        is_test_packet: true,
+        accepted: results.length,
+        gateway_ids: batch.gatewayIds,
+        normalizedObservations: batch.observations,
+        results,
+      });
+    } catch (err) {
+      return res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to parse GAO packet' });
+    }
+  });
+
+  // ---------------- BEACONS ----------------
+  router.get('/beacons', (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const rows = db
+      .prepare(
+        `SELECT b.*, a.asset_id as assigned_asset_id, a.name as assigned_asset_name
+         FROM beacons b
+         LEFT JOIN assets a ON a.beacon_id = b.beacon_id AND a.data_mode = b.data_mode
+         WHERE b.data_mode = ?
+         ORDER BY b.last_seen_utc DESC, b.beacon_id ASC`
+      )
+      .all(mode) as Array<Record<string, unknown>>;
+
+    const latestTagIds = mode === 'LIVE' ? getLatestLiveTagIds('LIVE') : null;
+    const filteredRows =
+      latestTagIds && latestTagIds.size > 0
+        ? rows.filter((r) => latestTagIds.has(String(r.beacon_id)) || Boolean(r.assigned_asset_id))
+        : rows;
+
+    res.json({
+      beacons: filteredRows.map((r) => ({
+        ...r,
+        imu_available: Boolean(r.imu_available),
+        firmware_supports_adv_config: Boolean(r.firmware_supports_adv_config),
+      })),
+    });
+  });
+
+  router.get('/beacons/:beaconId/details', (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const { beaconId } = req.params;
+    const beacon = db.prepare('SELECT * FROM beacons WHERE beacon_id = ? AND data_mode = ?').get(beaconId, mode);
+    if (!beacon) return res.status(404).json({ error: 'Beacon not found' });
+
+    const history = db
+      .prepare(
+        `SELECT gateway_id, ts_utc, rssi_dbm, accel_x, accel_y, accel_z, temp_c, battery
+         FROM raw_ble_observations WHERE beacon_id = ? AND data_mode = ?
+         ORDER BY ts_utc DESC LIMIT 40`
+      )
+      .all(beaconId, mode);
+
+    res.json({ beacon, history });
+  });
+
+  router.post('/beacons', requirePermission('write:beacons'), (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const b = req.body || {};
+    if (!b.beacon_id) return res.status(400).json({ error: 'beacon_id is required' });
+    try {
+      const now = new Date().toISOString();
+      db.prepare(
+        `INSERT INTO beacons (beacon_id, device_model, battery_level, advertising_interval_ms, imu_available, firmware_supports_adv_config, status, data_mode, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'Active', ?, ?)`
+      ).run(
+        String(b.beacon_id).trim(),
+        b.device_model || 'BLE-IMU-Tag v2',
+        b.battery_level !== undefined ? Number(b.battery_level) : null,
+        Number(b.advertising_interval_ms || 500),
+        b.imu_available !== false ? 1 : 0,
+        b.firmware_supports_adv_config ? 1 : 0,
+        mode,
+        now
+      );
+      logAudit({ user: req.user, action: 'REGISTER_BEACON', resourceType: 'beacon', resourceId: b.beacon_id, ip: req.ip, dataMode: mode });
+      const created = db.prepare('SELECT * FROM beacons WHERE beacon_id = ? AND data_mode = ?').get(b.beacon_id, mode);
+      res.status(201).json({ beacon: created });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to register beacon' });
+    }
+  });
+
+  router.put('/beacons/:beaconId', requirePermission('write:beacons'), (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const { beaconId } = req.params;
+    const b = req.body || {};
+
+    const current = db.prepare('SELECT * FROM beacons WHERE beacon_id = ? AND data_mode = ?').get(beaconId, mode) as Record<string, unknown> | undefined;
+    if (!current) return res.status(404).json({ error: 'Beacon not found' });
+
+    if (b.advertising_interval_ms !== undefined && !current.firmware_supports_adv_config) {
+      return res.status(400).json({ error: 'Connected beacon integration does not expose over-the-air advertising interval configuration' });
+    }
+
+    db.prepare(
+      `UPDATE beacons SET
+         device_model = COALESCE(?, device_model),
+         advertising_interval_ms = COALESCE(?, advertising_interval_ms),
+         status = COALESCE(?, status)
+       WHERE beacon_id = ? AND data_mode = ?`
+    ).run(b.device_model ?? null, b.advertising_interval_ms ?? null, b.status ?? null, beaconId, mode);
+
+    if (b.assign_asset_id !== undefined) {
+      db.prepare('UPDATE assets SET beacon_id = NULL WHERE beacon_id = ? AND data_mode = ?').run(beaconId, mode);
+      if (b.assign_asset_id) {
+        db.prepare('UPDATE assets SET beacon_id = ? WHERE asset_id = ? AND data_mode = ?').run(beaconId, b.assign_asset_id, mode);
+      }
+    }
+
+    logAudit({ user: req.user, action: 'UPDATE_BEACON', resourceType: 'beacon', resourceId: beaconId, details: b, ip: req.ip, dataMode: mode });
+    res.json({ updated: true });
+  });
+
+  // ---------------- WORKFLOWS ----------------
+  router.get('/workflows', (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const workflows = db.prepare('SELECT * FROM workflows WHERE data_mode = ? ORDER BY id ASC').all(mode) as Array<Record<string, unknown>>;
+    const assets = db
+      .prepare(
+        `SELECT a.*, z.name as current_zone_name FROM assets a
+         LEFT JOIN zones z ON z.id = a.current_zone_id
+         WHERE a.data_mode = ?`
+      )
+      .all(mode) as Array<Record<string, unknown>>;
+
+    const assetJourneys = assets.map((a) => {
+      const moves = db
+        .prepare(
+          `SELECT m.*, fz.name as from_zone_name, tz.name as to_zone_name
+           FROM movement_history m
+           LEFT JOIN zones fz ON fz.id = m.from_zone_id
+           LEFT JOIN zones tz ON tz.id = m.to_zone_id
+           WHERE m.asset_id = ? AND m.data_mode = ?
+           ORDER BY m.transition_ts_utc ASC`
+        )
+        .all(a.asset_id, mode) as Array<Record<string, unknown>>;
+
+      const actualRoute = moves.map((m) => String(m.to_zone_name || 'Unknown'));
+      const firstTs = moves[0]?.transition_ts_utc ? new Date(String(moves[0].transition_ts_utc)).getTime() : Date.now();
+      const elapsedSec = Math.max(0, Math.round((Date.now() - firstTs) / 1000));
+      return {
+        asset_id: a.asset_id,
+        asset_name: a.name,
+        asset_type: a.asset_type,
+        current_zone_name: a.current_zone_name,
+        workflow_id: a.workflow_id,
+        workflow_status: a.workflow_status,
+        anomaly_status: a.anomaly_status,
+        actual_route: actualRoute,
+        moves,
+        elapsed_sec: elapsedSec,
+      };
+    });
+
+    res.json({
+      workflows: workflows.map((w) => ({
+        ...w,
+        expected_sequence: JSON.parse(String(w.expected_sequence_json)),
+        expected_dwell: JSON.parse(String(w.expected_dwell_json)),
+        is_active: Boolean(w.is_active),
+      })),
+      assetJourneys,
+    });
+  });
+
+  router.post('/workflows', requirePermission('write:zones'), (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const b = req.body || {};
+    if (!b.name || !Array.isArray(b.expected_sequence) || b.expected_sequence.length < 2) {
+      return res.status(400).json({ error: 'name and expected_sequence (at least 2 zones) are required' });
+    }
+    const now = new Date().toISOString();
+    const startZone = db.prepare('SELECT id FROM zones WHERE name = ? AND data_mode = ?').get(b.expected_sequence[0], mode) as { id: number } | undefined;
+    const endZone = db.prepare('SELECT id FROM zones WHERE name = ? AND data_mode = ?').get(b.expected_sequence[b.expected_sequence.length - 1], mode) as { id: number } | undefined;
+
+    const result = db
+      .prepare(
+        `INSERT INTO workflows (name, asset_type, start_zone_id, destination_zone_id, expected_sequence_json, expected_dwell_json, max_duration_sec, sla_threshold_sec, is_active, data_mode, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`
+      )
+      .run(
+        String(b.name).trim(),
+        b.asset_type || 'All',
+        startZone?.id ?? null,
+        endZone?.id ?? null,
+        JSON.stringify(b.expected_sequence),
+        JSON.stringify(b.expected_dwell || { Receiving: 180, Storage: 300, Dispatch: 120 }),
+        Number(b.max_duration_sec || 900),
+        Number(b.sla_threshold_sec || 720),
+        mode,
+        now
+      );
+    logAudit({ user: req.user, action: 'CREATE_WORKFLOW', resourceType: 'workflow', resourceId: String(result.lastInsertRowid), details: b, ip: req.ip, dataMode: mode });
+    res.status(201).json({ id: result.lastInsertRowid });
+  });
+
+  // ---------------- ANOMALIES & OPERATOR ACTIONS ----------------
+  router.get('/anomalies', (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const rows = db
+      .prepare(
+        `SELECT an.*, cz.name as current_zone_name, ez.name as expected_zone_name, u.username as assigned_to_username
+         FROM anomalies an
+         LEFT JOIN zones cz ON cz.id = an.current_zone_id
+         LEFT JOIN zones ez ON ez.id = an.expected_zone_id
+         LEFT JOIN users u ON u.id = an.assigned_to_user_id
+         WHERE an.data_mode = ?
+         ORDER BY an.detection_ts_utc DESC LIMIT 200`
+      )
+      .all(mode) as Array<Record<string, unknown>>;
+
+    const actions = db
+      .prepare("SELECT * FROM operator_actions WHERE entity_type = 'anomaly' AND data_mode = ? ORDER BY created_at_utc DESC LIMIT 100")
+      .all(mode);
+
+    res.json({
+      anomalies: rows.map((r) => ({
+        ...r,
+        expected_route: JSON.parse(String(r.expected_route_json)),
+        actual_route: JSON.parse(String(r.actual_route_json)),
+        supporting_obs: JSON.parse(String(r.supporting_obs_json)),
+      })),
+      operatorActions: actions,
+      dataSufficiency: gatewayApiService.getDataSufficiencyReport(mode),
+    });
+  });
+
+  router.post('/anomalies/:anomalyUid/action', requirePermission('write:anomalies'), (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const { anomalyUid } = req.params;
+    const { action, comment, assigned_to_user_id } = req.body || {};
+    const validActions: Record<string, string> = {
+      acknowledge: 'Acknowledged',
+      investigate: 'Under Investigation',
+      resolve: 'Resolved',
+      dismiss: 'Dismissed',
+      comment: '',
+      assign: '',
+    };
+    if (!(action in validActions)) {
+      return res.status(400).json({ error: 'Unsupported operator action' });
+    }
+
+    const existing = db
+      .prepare('SELECT * FROM anomalies WHERE anomaly_uid = ? AND data_mode = ?')
+      .get(anomalyUid, mode) as { id: number; asset_id: string; status: string } | undefined;
+    if (!existing) return res.status(404).json({ error: 'Anomaly not found' });
+
+    const nextStatus = validActions[action] || existing.status;
+    db.prepare(
+      `UPDATE anomalies SET
+         status = ?,
+         assigned_to_user_id = COALESCE(?, assigned_to_user_id),
+         resolution_note = COALESCE(?, resolution_note)
+       WHERE anomaly_uid = ? AND data_mode = ?`
+    ).run(
+      nextStatus,
+      assigned_to_user_id ?? null,
+      action === 'resolve' || action === 'dismiss' ? comment || action : null,
+      anomalyUid,
+      mode
+    );
+
+    if (nextStatus === 'Resolved' || nextStatus === 'Dismissed') {
+      db.prepare("UPDATE assets SET anomaly_status = 'Normal', anomaly_score = 10 WHERE asset_id = ? AND data_mode = ?").run(existing.asset_id, mode);
+    }
+
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO operator_actions (entity_type, entity_id, action_type, actor_user_id, actor_username, comment, metadata_json, created_at_utc, data_mode)
+       VALUES ('anomaly', ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(anomalyUid, action, req.user?.userId ?? null, req.user?.username ?? 'operator', comment || null, JSON.stringify({ nextStatus, assigned_to_user_id }), now, mode);
+
+    logAudit({ user: req.user, action: `ANOMALY_${action.toUpperCase()}`, resourceType: 'anomaly', resourceId: anomalyUid, details: { comment, nextStatus }, ip: req.ip, dataMode: mode });
+    res.json({ status: nextStatus, updated: true });
+  });
+
+  // ---------------- ETA & CONGESTION ----------------
+  router.get('/eta', (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const rows = db
+      .prepare(
+        `SELECT e.*, a.name as asset_name, a.asset_type, a.zone_entered_at_utc, z.name as current_zone_name
+         FROM eta_predictions e
+         JOIN assets a ON a.asset_id = e.asset_id AND a.data_mode = e.data_mode
+         LEFT JOIN zones z ON z.id = e.current_zone_id
+         WHERE e.data_mode = ?
+         ORDER BY e.predicted_dispatch_sec DESC`
+      )
+      .all(mode) as Array<Record<string, unknown>>;
+
+    res.json({
+      predictions: rows.map((r) => ({
+        ...r,
+        is_baseline_estimate: Boolean(r.is_baseline_estimate),
+        is_data_insufficient: Boolean(r.is_data_insufficient),
+        feature_snapshot: JSON.parse(String(r.feature_snapshot_json || '{}')),
+      })),
+      dataSufficiency: gatewayApiService.getDataSufficiencyReport(mode),
+    });
+  });
+
+  router.get('/congestion', (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    updateCongestionSnapshot(mode);
+
+    const latest = db
+      .prepare(
+        `SELECT cp.*, z.name as zone_name, z.zone_code FROM congestion_predictions cp
+         JOIN zones z ON z.id = cp.zone_id
+         WHERE cp.data_mode = ?
+           AND cp.id IN (SELECT MAX(id) FROM congestion_predictions WHERE data_mode = ? GROUP BY zone_id)
+         ORDER BY z.zone_code ASC`
+      )
+      .all(mode, mode) as Array<Record<string, unknown>>;
+
+    const history = db
+      .prepare(
+        `SELECT cp.*, z.name as zone_name FROM congestion_predictions cp
+         JOIN zones z ON z.id = cp.zone_id
+         WHERE cp.data_mode = ?
+         ORDER BY cp.ts_utc DESC LIMIT 60`
+      )
+      .all(mode);
+
+    // P1 Modular Asset Utilization & Route Recommendations
+    const assets = db
+      .prepare(
+        `SELECT a.*, z.name as current_zone_name FROM assets a
+         LEFT JOIN zones z ON z.id = a.current_zone_id
+         WHERE a.data_mode = ?`
+      )
+      .all(mode) as Array<Record<string, unknown>>;
+
+    const utilization = assets.map((a) => {
+      const moveCount = (
+        db.prepare('SELECT COUNT(*) as c FROM movement_history WHERE asset_id = ? AND data_mode = ?').get(a.asset_id, mode) as { c: number }
+      ).c;
+      const enteredMs = a.zone_entered_at_utc ? new Date(String(a.zone_entered_at_utc)).getTime() : 0;
+      const dwell = enteredMs > 0 ? Math.round((Date.now() - enteredMs) / 1000) : 0;
+      const status = dwell > 450 && a.current_zone_name !== 'Dispatch' ? 'Idle / Bottlenecked' : moveCount >= 4 ? 'High Utilization' : 'Balanced';
+      return {
+        asset_id: a.asset_id,
+        name: a.name,
+        current_zone: a.current_zone_name || 'Unobserved',
+        transitions: moveCount,
+        current_dwell_sec: dwell,
+        utilization_status: status,
+        recommendation: status === 'Idle / Bottlenecked' ? `Redeploy or expedite ${a.asset_id} from ${a.current_zone_name}.` : 'Nominal turnaround.',
+      };
+    });
+
+    res.json({
+      current: latest.map((c) => ({
+        ...c,
+        contributing_assets: JSON.parse(String(c.contributing_assets_json || '[]')),
+        is_simulated_forecast: Boolean(c.is_simulated_forecast),
+      })),
+      history,
+      utilization,
+    });
+  });
+
+  // ---------------- EVENTS & DATA EXPLORER ----------------
+  router.get('/events', (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const limit = Math.min(200, Math.max(10, Number(req.query.limit || 100)));
+    const search = String(req.query.search || '').trim().toLowerCase();
+    const typeFilter = String(req.query.type || 'ALL');
+
+    const normEvents = db
+      .prepare(
+        `SELECT n.event_uid as event_id, n.ts_utc as timestamp,
+                CASE WHEN n.transition_label LIKE '%->%' THEN 'Zone Transition' ELSE 'Asset Movement' END as event_type,
+                n.asset_id, n.beacon_id, n.gateway_id, z.name as zone,
+                n.transition_label || ' (conf ' || ROUND(n.zone_confidence * 100) || '%)' as description,
+                CASE WHEN n.data_mode = 'DEMO' THEN 'Demo Simulator' ELSE 'Live Gateway' END as source,
+                n.data_mode, n.zone_probabilities_json as raw_json
+         FROM normalized_events n
+         LEFT JOIN zones z ON z.id = n.estimated_zone_id
+         WHERE n.data_mode = ?
+         ORDER BY n.ts_utc DESC LIMIT ?`
+      )
+      .all(mode, limit) as Array<Record<string, unknown>>;
+
+    const anomEvents = db
+      .prepare(
+        `SELECT an.anomaly_uid as event_id, an.detection_ts_utc as timestamp,
+                'Anomaly Detected' as event_type,
+                an.asset_id, NULL as beacon_id, NULL as gateway_id, z.name as zone,
+                an.anomaly_type || ': ' || an.explanation as description,
+                an.model_version as source, an.data_mode, an.supporting_obs_json as raw_json
+         FROM anomalies an
+         LEFT JOIN zones z ON z.id = an.current_zone_id
+         WHERE an.data_mode = ?
+         ORDER BY an.detection_ts_utc DESC LIMIT 50`
+      )
+      .all(mode) as Array<Record<string, unknown>>;
+
+    const opEvents = db
+      .prepare(
+        `SELECT 'ACT-' || id as event_id, created_at_utc as timestamp,
+                'Operator Action' as event_type,
+                entity_id as asset_id, NULL as beacon_id, NULL as gateway_id, NULL as zone,
+                action_type || ' by ' || actor_username || COALESCE(' — ' || comment, '') as description,
+                actor_username as source, data_mode, COALESCE(metadata_json, '{}') as raw_json
+         FROM operator_actions WHERE data_mode = ?
+         ORDER BY created_at_utc DESC LIMIT 50`
+      )
+      .all(mode) as Array<Record<string, unknown>>;
+
+    const alertEvents = db
+      .prepare(
+        `SELECT alert_uid as event_id, created_at_utc as timestamp,
+                CASE WHEN alert_type LIKE '%Gateway%' THEN 'Gateway Status' WHEN alert_type LIKE '%Battery%' THEN 'Battery Warning' ELSE 'Alert Created' END as event_type,
+                asset_id, beacon_id, gateway_id, NULL as zone,
+                title || ' — ' || message as description,
+                'Alert Engine' as source, data_mode, '{}' as raw_json
+         FROM alerts WHERE data_mode = ?
+         ORDER BY created_at_utc DESC LIMIT 50`
+      )
+      .all(mode) as Array<Record<string, unknown>>;
+
+    const bleHistoryEvents = db
+      .prepare(
+        `SELECT 'BLE-' || r.id as event_id, r.ts_utc as timestamp,
+                'BLE Telemetry' as event_type,
+                a.asset_id, r.beacon_id, r.gateway_id,
+                (SELECT GROUP_CONCAT(z.name, ', ')
+                 FROM gateway_zones gz
+                 JOIN zones z ON z.id = gz.zone_id AND z.data_mode = gz.data_mode
+                 WHERE gz.gateway_id = r.gateway_id AND gz.data_mode = r.data_mode) as zone,
+                'Tag ' || r.beacon_id || ' observed via ' || r.gateway_id || ' (' || r.rssi_dbm || ' dBm)' ||
+                  CASE WHEN r.source_endpoint IS NOT NULL THEN ' [' || r.source_endpoint || ']' ELSE '' END as description,
+                COALESCE(r.source_endpoint, CASE WHEN r.data_mode = 'DEMO' THEN 'Demo Simulator' ELSE 'Gateway API' END) as source,
+                r.data_mode, r.payload_json as raw_json
+         FROM raw_ble_observations r
+         LEFT JOIN assets a ON a.beacon_id = r.beacon_id AND a.data_mode = r.data_mode
+         WHERE r.data_mode = ? AND r.is_duplicate = 0
+         ORDER BY r.ts_utc DESC LIMIT ?`
+      )
+      .all(mode, limit) as Array<Record<string, unknown>>;
+
+    let merged = [...normEvents, ...anomEvents, ...opEvents, ...alertEvents, ...bleHistoryEvents].sort(
+      (a, b) => new Date(String(b.timestamp)).getTime() - new Date(String(a.timestamp)).getTime()
+    );
+
+    if (typeFilter !== 'ALL') {
+      merged = merged.filter((e) => e.event_type === typeFilter);
+    }
+    if (search) {
+      merged = merged.filter((e) =>
+        `${e.event_id} ${e.event_type} ${e.asset_id || ''} ${e.beacon_id || ''} ${e.gateway_id || ''} ${e.zone || ''} ${e.description}`
+          .toLowerCase()
+          .includes(search)
+      );
+    }
+
+    res.json({ events: merged.slice(0, limit) });
+  });
+
+  router.get('/explorer', (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const limit = Math.min(200, Math.max(10, Number(req.query.limit || 60)));
+
+    const rawObservations = db
+      .prepare('SELECT * FROM raw_ble_observations WHERE data_mode = ? ORDER BY ts_utc DESC LIMIT ?')
+      .all(mode, limit);
+
+    const normalizedEvents = db
+      .prepare(
+        `SELECT n.*, z.name as estimated_zone_name FROM normalized_events n
+         LEFT JOIN zones z ON z.id = n.estimated_zone_id
+         WHERE n.data_mode = ? ORDER BY n.ts_utc DESC LIMIT ?`
+      )
+      .all(mode, limit);
+
+    const aiInference = db
+      .prepare(
+        `SELECT a.asset_id, a.anomaly_score, a.anomaly_status, s.zone_probabilities_json, s.confidence, s.uncertainty_reason,
+                e.predicted_dispatch_sec, e.interval_low_sec, e.interval_high_sec, e.delay_risk, e.sla_status, e.is_data_insufficient, e.model_version, e.updated_at_utc
+         FROM assets a
+         LEFT JOIN asset_zone_states s ON s.asset_id = a.asset_id AND s.data_mode = a.data_mode
+         LEFT JOIN eta_predictions e ON e.asset_id = a.asset_id AND e.data_mode = a.data_mode
+         WHERE a.data_mode = ?`
+      )
+      .all(mode);
+
+    const uhfObservations = db
+      .prepare('SELECT * FROM uhf_rfid_observations WHERE data_mode = ? ORDER BY received_at_utc DESC, id DESC LIMIT ?')
+      .all(mode, limit);
+
+    res.json({ rawObservations, normalizedEvents, aiInference, uhfObservations });
+  });
+
+  // ---------------- EXTERNAL GATEWAY REST API & LIVE TELEMETRY STREAM ----------------
+  router.get('/live-tracking/stream', (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const limit = Math.min(500, Math.max(20, Number(req.query.limit || 300)));
+    if (mode === 'DEMO') {
+      return res.json({
+        dataMode: 'DEMO',
+        tags: [],
+        endpoints: [],
+        dataSufficiency: gatewayApiService.getDataSufficiencyReport('DEMO'),
+      });
+    }
+    const tags = gatewayApiService.getLiveObservedTags(limit);
+    const endpoints = gatewayApiService.getAllEndpointStatuses();
+    return res.json({
+      dataMode: 'LIVE',
+      tags,
+      endpoints,
+      dataSufficiency: gatewayApiService.getDataSufficiencyReport('LIVE'),
+    });
+  });
+
+  router.get('/gateway-api/status', (_req: AuthedRequest, res: Response) => {
+    res.json({
+      config: gatewayApiService.getSafeConfig(),
+      endpoints: gatewayApiService.getAllEndpointStatuses(),
+      dataSufficiency: gatewayApiService.getDataSufficiencyReport('LIVE'),
+    });
+  });
+
+  router.put('/gateway-api/config', requirePermission('write:gateways'), (req: AuthedRequest, res: Response) => {
+    try {
+      const updated = gatewayApiService.updateConfig(req.body || {});
+      logAudit({
+        user: req.user,
+        action: 'UPDATE_GATEWAY_API_CONFIG',
+        resourceType: 'gateway_api',
+        details: {
+          base_url: updated.base_url,
+          timeout_ms: updated.timeout_ms,
+          poll_interval_ms: updated.poll_interval_ms,
+          auto_poll_enabled: updated.auto_poll_enabled,
+          auth_type: updated.auth_type,
+        },
+        ip: req.ip,
+        dataMode: 'LIVE',
+      });
+      res.json({ config: updated });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid Gateway API configuration' });
+    }
+  });
+
+  router.get('/gateway-api/raw/:endpointKey', (req: AuthedRequest, res: Response) => {
+    const key = req.params.endpointKey as GatewayApiEndpointKey;
+    if (!['ble_latest', 'ble_history', 'uhf_latest', 'uhf_history'].includes(key)) {
+      return res.status(400).json({ error: 'Invalid endpoint key' });
+    }
+    const raw = gatewayApiService.getRawEndpointResponse(key);
+    res.json({ endpoint_key: key, raw_response_json: raw });
+  });
+
+  router.post('/gateway-api/test/:endpointKey', requirePermission('write:gateways'), async (req: AuthedRequest, res: Response) => {
+    const key = req.params.endpointKey;
+    const ingest = req.body?.ingest !== false;
+    const validKeys: GatewayApiEndpointKey[] = ['ble_latest', 'ble_history', 'uhf_latest', 'uhf_history'];
+
+    if (key === 'all') {
+      const results = [];
+      for (const k of validKeys) {
+        results.push(await gatewayApiService.fetchAndProcessEndpoint(k, { ingest }));
+      }
+      return res.json({
+        results,
+        endpoints: gatewayApiService.getAllEndpointStatuses(),
+        dataSufficiency: gatewayApiService.getDataSufficiencyReport('LIVE'),
+      });
+    }
+
+    if (!validKeys.includes(key as GatewayApiEndpointKey)) {
+      return res.status(400).json({ error: 'Unknown endpointKey. Expected ble_latest, ble_history, uhf_latest, uhf_history, or all.' });
+    }
+
+    const result = await gatewayApiService.fetchAndProcessEndpoint(key as GatewayApiEndpointKey, { ingest });
+    logAudit({
+      user: req.user,
+      action: 'TEST_GATEWAY_API_ENDPOINT',
+      resourceType: 'gateway_api',
+      resourceId: key,
+      details: { status: result.status, http_status: result.http_status, records_received: result.records_received },
+      ip: req.ip,
+      dataMode: 'LIVE',
+    });
+    return res.json({
+      result,
+      endpoints: gatewayApiService.getAllEndpointStatuses(),
+      dataSufficiency: gatewayApiService.getDataSufficiencyReport('LIVE'),
+    });
+  });
+
+  router.post('/gateway-api/refresh', async (req: AuthedRequest, res: Response) => {
+    const includeHistory = req.body?.includeHistory !== false;
+    const out = await gatewayApiService.refreshAllEndpoints(includeHistory);
+    return res.json({
+      ...out,
+      endpoints: gatewayApiService.getAllEndpointStatuses(),
+      dataSufficiency: gatewayApiService.getDataSufficiencyReport('LIVE'),
+    });
+  });
+
+  // ---------------- ALERTS ----------------
+  router.get('/alerts', (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const alerts = db.prepare('SELECT * FROM alerts WHERE data_mode = ? ORDER BY created_at_utc DESC LIMIT 100').all(mode);
+    res.json({ alerts });
+  });
+
+  router.post('/alerts/:alertUid/action', requirePermission('write:anomalies'), (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const { alertUid } = req.params;
+    const { action, assigned_to_user_id } = req.body || {};
+    const now = new Date().toISOString();
+
+    if (action === 'acknowledge') {
+      db.prepare(
+        "UPDATE alerts SET status = 'Acknowledged', acknowledged_by = ?, acknowledged_at_utc = ? WHERE alert_uid = ? AND data_mode = ?"
+      ).run(req.user?.username ?? 'operator', now, alertUid, mode);
+    } else if (action === 'resolve') {
+      db.prepare("UPDATE alerts SET status = 'Resolved' WHERE alert_uid = ? AND data_mode = ?").run(alertUid, mode);
+    } else if (action === 'assign' && assigned_to_user_id) {
+      db.prepare('UPDATE alerts SET assigned_to_user_id = ? WHERE alert_uid = ? AND data_mode = ?').run(Number(assigned_to_user_id), alertUid, mode);
+    }
+    res.json({ updated: true });
+  });
+
+  // ---------------- REPORTS ----------------
+  router.get('/reports/:reportType', (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const { reportType } = req.params;
+    const { assetId, zoneName } = req.query;
+
+    let rows: unknown[] = [];
+    switch (reportType) {
+      case 'asset-movement':
+        rows = db
+          .prepare(
+            `SELECT m.id, m.asset_id, fz.name as from_zone, tz.name as to_zone, m.transition_ts_utc, m.dwell_in_prev_sec, m.confidence, m.is_expected
+             FROM movement_history m
+             LEFT JOIN zones fz ON fz.id = m.from_zone_id
+             LEFT JOIN zones tz ON tz.id = m.to_zone_id
+             WHERE m.data_mode = ? ORDER BY m.transition_ts_utc DESC LIMIT 500`
+          )
+          .all(mode);
+        break;
+      case 'workflow-performance':
+        rows = db
+          .prepare(
+            `SELECT a.asset_id, a.name, a.asset_type, z.name as current_zone, a.workflow_status, a.anomaly_status,
+                    CASE WHEN e.is_data_insufficient = 1 OR e.predicted_dispatch_sec < 0 THEN 'Data Insufficient' ELSE CAST(e.predicted_dispatch_sec AS TEXT) END as predicted_dispatch_sec,
+                    e.sla_status
+             FROM assets a
+             LEFT JOIN zones z ON z.id = a.current_zone_id
+             LEFT JOIN eta_predictions e ON e.asset_id = a.asset_id AND e.data_mode = a.data_mode
+             WHERE a.data_mode = ?`
+          )
+          .all(mode);
+        break;
+      case 'zone-occupancy':
+        rows = db
+          .prepare(
+            `SELECT z.zone_code, z.name, z.zone_type, COUNT(a.id) as current_assets, z.expected_dwell_sec, z.max_dwell_sec
+             FROM zones z LEFT JOIN assets a ON a.current_zone_id = z.id AND a.data_mode = z.data_mode
+             WHERE z.data_mode = ? GROUP BY z.id`
+          )
+          .all(mode);
+        break;
+      case 'dwell-time':
+        rows = db
+          .prepare(
+            `SELECT m.asset_id, fz.name as zone_name, ROUND(AVG(m.dwell_in_prev_sec)) as avg_dwell_sec, MAX(m.dwell_in_prev_sec) as max_dwell_sec, COUNT(*) as transitions
+             FROM movement_history m JOIN zones fz ON fz.id = m.from_zone_id
+             WHERE m.data_mode = ? AND m.dwell_in_prev_sec > 0 GROUP BY m.asset_id, fz.name`
+          )
+          .all(mode);
+        break;
+      case 'anomalies':
+        rows = db
+          .prepare(
+            `SELECT an.anomaly_uid, an.asset_id, an.anomaly_type, an.severity, an.status, an.anomaly_score, an.markov_score, an.rules_score, an.detection_ts_utc, cz.name as current_zone
+             FROM anomalies an LEFT JOIN zones cz ON cz.id = an.current_zone_id
+             WHERE an.data_mode = ? ORDER BY an.detection_ts_utc DESC LIMIT 500`
+          )
+          .all(mode);
+        break;
+      case 'eta-delay':
+        rows = db
+          .prepare(
+            `SELECT e.asset_id, z.name as current_zone,
+                    CASE WHEN e.is_data_insufficient = 1 OR e.predicted_dispatch_sec < 0 THEN 'Data Insufficient' ELSE CAST(e.predicted_dispatch_sec AS TEXT) END as predicted_dispatch_sec,
+                    CASE WHEN e.is_data_insufficient = 1 OR e.predicted_dispatch_sec < 0 THEN '—' ELSE CAST(e.interval_low_sec AS TEXT) END as interval_low_sec,
+                    CASE WHEN e.is_data_insufficient = 1 OR e.predicted_dispatch_sec < 0 THEN '—' ELSE CAST(e.interval_high_sec AS TEXT) END as interval_high_sec,
+                    e.delay_risk, e.sla_status, e.reason, e.updated_at_utc
+             FROM eta_predictions e LEFT JOIN zones z ON z.id = e.current_zone_id
+             WHERE e.data_mode = ?`
+          )
+          .all(mode);
+        break;
+      case 'gateway-health':
+        rows = db
+          .prepare(
+            `SELECT g.gateway_id, g.name, g.protocol, g.status,
+                    COALESCE(
+                      (SELECT GROUP_CONCAT(z.name, ', ')
+                       FROM gateway_zones gz
+                       JOIN zones z ON z.id = gz.zone_id AND z.data_mode = gz.data_mode
+                       WHERE gz.gateway_id = g.gateway_id AND gz.data_mode = g.data_mode),
+                      z.name
+                    ) as assigned_zone,
+                    g.obs_per_min, g.last_heartbeat_utc, g.last_data_utc, g.connection_error
+             FROM gateways g LEFT JOIN zones z ON z.id = g.assigned_zone_id
+             WHERE g.data_mode = ?`
+          )
+          .all(mode);
+        break;
+      case 'beacon-battery':
+        rows = db
+          .prepare(
+            `SELECT b.beacon_id, b.device_model, b.battery_level, b.status, b.signal_status, b.last_rssi, b.last_seen_utc, a.asset_id as assigned_asset
+             FROM beacons b LEFT JOIN assets a ON a.beacon_id = b.beacon_id AND a.data_mode = b.data_mode
+             WHERE b.data_mode = ?`
+          )
+          .all(mode);
+        break;
+      default:
+        rows = db
+          .prepare('SELECT id, username, action, resource_type, resource_id, data_mode, created_at_utc FROM audit_logs WHERE data_mode = ? ORDER BY created_at_utc DESC LIMIT 300')
+          .all(mode);
+        break;
+    }
+
+    let filtered = rows as Array<Record<string, unknown>>;
+    if (assetId && assetId !== 'ALL') {
+      filtered = filtered.filter((r) => r.asset_id === assetId || r.assigned_asset === assetId);
+    }
+    if (zoneName && zoneName !== 'ALL') {
+      filtered = filtered.filter((r) => r.current_zone === zoneName || r.zone_name === zoneName || r.to_zone === zoneName || r.name === zoneName);
+    }
+    res.json({ reportType, dataMode: mode, generatedAtUtc: new Date().toISOString(), rows: filtered });
+  });
+
+  // ---------------- SETTINGS, MODELS & USERS ----------------
+  router.get('/settings', (_req: AuthedRequest, res: Response) => {
+    const settingsRows = db.prepare('SELECT * FROM system_settings').all() as Array<{ key: string; value_json: string; category: string }>;
+    const settings: Record<string, unknown> = {};
+    for (const s of settingsRows) {
+      settings[s.key] = JSON.parse(s.value_json);
+    }
+    const models = db.prepare('SELECT * FROM model_versions ORDER BY id ASC').all();
+    res.json({ settings, models });
+  });
+
+  router.put('/settings', requirePermission('write:settings'), (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const updates = req.body?.settings || {};
+    const now = new Date().toISOString();
+    const stmt = db.prepare(
+      `INSERT INTO system_settings (key, value_json, category, updated_at_utc) VALUES (?, ?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at_utc = excluded.updated_at_utc`
+    );
+    for (const [k, v] of Object.entries(updates)) {
+      const cat = k.split('.')[0] || 'General';
+      stmt.run(k, JSON.stringify(v), cat.charAt(0).toUpperCase() + cat.slice(1), now);
+    }
+    logAudit({ user: req.user, action: 'UPDATE_SETTINGS', resourceType: 'settings', details: updates, ip: req.ip, dataMode: mode });
+    res.json({ updated: true });
+  });
+
+  router.get('/users', requirePermission('read:all'), (_req: AuthedRequest, res: Response) => {
+    const users = db
+      .prepare(
+        `SELECT u.id, u.username, u.email, u.full_name, u.role_id, u.is_active, u.created_at, u.last_login_at, r.name as role_name, r.permissions_json
+         FROM users u JOIN roles r ON r.id = u.role_id ORDER BY u.id ASC`
+      )
+      .all() as Array<Record<string, unknown>>;
+    const roles = db.prepare('SELECT * FROM roles ORDER BY id ASC').all() as Array<Record<string, unknown>>;
+    res.json({
+      users: users.map((u) => ({ ...u, is_active: Boolean(u.is_active), permissions: JSON.parse(String(u.permissions_json)) })),
+      roles: roles.map((r) => ({ ...r, permissions: JSON.parse(String(r.permissions_json)) })),
+    });
+  });
+
+  router.post('/users', requirePermission('write:users'), (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const { username, email, full_name, password, role_id } = req.body || {};
+    if (!username || !email || !full_name || !password || !role_id) {
+      return res.status(400).json({ error: 'username, email, full_name, password, and role_id are required' });
+    }
+    try {
+      const now = new Date().toISOString();
+      const result = db
+        .prepare(
+          `INSERT INTO users (username, email, full_name, password_hash, role_id, is_active, created_at)
+           VALUES (?, ?, ?, ?, ?, 1, ?)`
+        )
+        .run(String(username).trim(), String(email).trim(), String(full_name).trim(), hashPassword(String(password)), Number(role_id), now);
+      logAudit({ user: req.user, action: 'CREATE_USER', resourceType: 'user', resourceId: username, ip: req.ip, dataMode: mode });
+      res.status(201).json({ id: result.lastInsertRowid });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to create user' });
+    }
+  });
+
+  router.put('/users/:id', requirePermission('write:users'), (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const id = Number(req.params.id);
+    const { full_name, email, role_id, is_active } = req.body || {};
+    db.prepare(
+      `UPDATE users SET
+         full_name = COALESCE(?, full_name),
+         email = COALESCE(?, email),
+         role_id = COALESCE(?, role_id),
+         is_active = COALESCE(?, is_active)
+       WHERE id = ?`
+    ).run(full_name ?? null, email ?? null, role_id ?? null, is_active === undefined ? null : is_active ? 1 : 0, id);
+    logAudit({ user: req.user, action: 'UPDATE_USER', resourceType: 'user', resourceId: String(id), details: req.body, ip: req.ip, dataMode: mode });
+    res.json({ updated: true });
+  });
+
+  router.get('/audit-logs', (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const logs = db.prepare('SELECT * FROM audit_logs WHERE data_mode = ? ORDER BY created_at_utc DESC LIMIT 100').all(mode);
+    res.json({ logs });
+  });
+
+  // ---------------- SIMULATOR DISABLED (LIVE GATEWAY API ONLY) ----------------
+  router.get('/simulator/status', (_req: AuthedRequest, res: Response) => {
+    res.json({ simulator: null, disabled: true });
+  });
+
+  router.all('/simulator/*', (_req: AuthedRequest, res: Response) => {
+    res.status(410).json({ error: 'Dummy simulation is disabled. Application uses live Gateway API telemetry only.' });
+  });
+
+  return router;
+}

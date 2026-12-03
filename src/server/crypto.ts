@@ -24,8 +24,8 @@ export function isProductionRuntime(): boolean {
   return process.env.NODE_ENV === 'production' || process.env.npm_lifecycle_event === 'start';
 }
 
-function isManagedCloudRunFallbackAllowed(): boolean {
-  return Boolean(process.env.K_SERVICE) && !process.env.RENDER;
+function isManagedRuntimeFallbackAllowed(): boolean {
+  return Boolean(process.env.K_SERVICE || process.env.RENDER || process.env.RENDER_SERVICE_ID);
 }
 
 function resolveRuntimeSecretsPath(): string {
@@ -88,8 +88,8 @@ export function validateProductionSecrets(): void {
   const envJwt = process.env.JWT_SECRET?.trim();
   if (envJwt) {
     validateSecretStrength('JWT_SECRET', envJwt);
-  } else if (isManagedCloudRunFallbackAllowed()) {
-    console.warn('[Security] JWT_SECRET not set in Cloud Run environment; using generated 256-bit runtime secret.');
+  } else if (isManagedRuntimeFallbackAllowed()) {
+    console.warn('[Security] JWT_SECRET not set in managed host environment; using generated 256-bit runtime secret persisted in DATA_DIR.');
     getOrCreateRuntimeSecret('jwtSecret');
   } else {
     validateSecretStrength('JWT_SECRET', envJwt);
@@ -98,8 +98,8 @@ export function validateProductionSecrets(): void {
   const envCred = process.env.CREDENTIALS_SECRET?.trim();
   if (envCred) {
     validateSecretStrength('CREDENTIALS_SECRET', envCred);
-  } else if (isManagedCloudRunFallbackAllowed()) {
-    console.warn('[Security] CREDENTIALS_SECRET not set in Cloud Run environment; using generated 256-bit runtime secret.');
+  } else if (isManagedRuntimeFallbackAllowed()) {
+    console.warn('[Security] CREDENTIALS_SECRET not set in managed host environment; using generated 256-bit runtime secret persisted in DATA_DIR.');
     getOrCreateRuntimeSecret('credentialsSecret');
   } else {
     validateSecretStrength('CREDENTIALS_SECRET', envCred);
@@ -110,7 +110,7 @@ function getJwtSecret(): string {
   const configured = process.env.JWT_SECRET?.trim();
   if (isProductionRuntime()) {
     if (configured) return validateSecretStrength('JWT_SECRET', configured);
-    if (isManagedCloudRunFallbackAllowed()) return getOrCreateRuntimeSecret('jwtSecret');
+    if (isManagedRuntimeFallbackAllowed()) return getOrCreateRuntimeSecret('jwtSecret');
     return validateSecretStrength('JWT_SECRET', configured);
   }
   if (configured) {
@@ -123,7 +123,7 @@ function getRawCredentialsSecret(): string {
   const configured = process.env.CREDENTIALS_SECRET?.trim();
   if (isProductionRuntime()) {
     if (configured) return validateSecretStrength('CREDENTIALS_SECRET', configured);
-    if (isManagedCloudRunFallbackAllowed()) return getOrCreateRuntimeSecret('credentialsSecret');
+    if (isManagedRuntimeFallbackAllowed()) return getOrCreateRuntimeSecret('credentialsSecret');
     return validateSecretStrength('CREDENTIALS_SECRET', configured);
   }
   if (configured) {

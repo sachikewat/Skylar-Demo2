@@ -321,6 +321,22 @@ test('1. Production startup fails cleanly when JWT_SECRET, CREDENTIALS_SECRET, o
     CREDENTIALS_SECRET: undefined,
   });
   assert.notEqual(cloudRunWeak.code, 0);
+
+  // Render managed deployment (RENDER=true without manual env secrets) boots with persisted 256-bit runtime secrets
+  const dataDirRender = createTempDataDir();
+  const renderSrv = await startTestServer({
+    DATA_DIR: dataDirRender,
+    RENDER: 'true',
+    JWT_SECRET: undefined,
+    CREDENTIALS_SECRET: undefined,
+  });
+  try {
+    const health = await fetch(`${renderSrv.baseUrl}/api/health`);
+    assert.equal(health.status, 200);
+    assert.equal(fs.existsSync(path.join(dataDirRender, '.runtime_secrets.json')), true);
+  } finally {
+    await renderSrv.stop();
+  }
 });
 
 test('2. Legacy default-password accounts are disabled, changed-password accounts stay active, and bootstrap admin respects safety rules', async () => {

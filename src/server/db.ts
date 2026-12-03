@@ -1,22 +1,33 @@
 import fs from 'fs';
 import path from 'path';
 import Database from 'better-sqlite3';
-import { hashPassword } from './crypto.ts';
+import { hashPassword, verifyPassword } from './crypto.ts';
 import type { DataMode } from '../types/index.ts';
 
-let DATA_DIR = path.resolve(process.cwd(), 'data');
-try {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+function resolveDataDir(): { dataDir: string; dbPath: string; existedBeforeBoot: boolean } {
+  const configured = process.env.DATA_DIR?.trim();
+  const targetDir = configured ? path.resolve(configured) : path.resolve(process.cwd(), 'data');
+  const targetDbPath = path.join(targetDir, 'ble_analytics.db');
+  const existedBeforeBoot = fs.existsSync(targetDbPath);
+
+  if (!fs.existsSync(targetDir)) {
+    fs.mkdirSync(targetDir, { recursive: true });
   }
-} catch {
-  DATA_DIR = '/tmp/ble_analytics_data';
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.accessSync(targetDir, fs.constants.R_OK | fs.constants.W_OK);
+
+  if (existedBeforeBoot) {
+    const stat = fs.statSync(targetDbPath);
+    console.log(`[DB] Preserving existing SQLite database at ${targetDbPath} (${stat.size} bytes)`);
+  } else {
+    console.log(`[DB] Initializing SQLite database at ${targetDbPath}`);
   }
+
+  return { dataDir: targetDir, dbPath: targetDbPath, existedBeforeBoot };
 }
 
-const DB_PATH = path.join(DATA_DIR, 'ble_analytics.db');
+const resolvedStorage = resolveDataDir();
+export const DATA_DIR = resolvedStorage.dataDir;
+export const DB_PATH = resolvedStorage.dbPath;
 
 function repairCorruptDatabase(dbPath: string): Database.Database {
   const repairedPath = `${dbPath}.repaired`;
@@ -997,6 +1008,106 @@ export function purgeLiveGatewayData(gatewayId: string): void {
   tx();
 }
 
+const KNOWN_DEFAULT_PASSWORDS = [
+  'admin123',
+  'manager123',
+  'operator123',
+  'analyst123',
+  'viewer123',
+];
+
+export function isKnownDefaultPassword(password: string): boolean {
+  return KNOWN_DEFAULT_PASSWORDS.includes(password.trim().toLowerCase());
+}
+
+export function disableKnownDefaultPasswordAccounts(): number {
+  const activeUsers = db
+    .prepare('SELECT id, username, password_hash FROM users WHERE is_active = 1')
+    .all() as Array<{ id: number; username: string; password_hash: string }>;
+  const disableStmt = db.prepare('UPDATE users SET is_active = 0 WHERE id = ?');
+  let disabledCount = 0;
+
+  for (const user of activeUsers) {
+    const usesKnownDefault = KNOWN_DEFAULT_PASSWORDS.some((candidate) => {
+      try {
+        return verifyPassword(candidate, user.password_hash);
+      } catch {
+        return false;
+      }
+    });
+    if (usesKnownDefault) {
+      disableStmt.run(user.id);
+      disabledCount += 1;
+      console.warn(`[AUTH] Disabled legacy account "${user.username}" because it still used a known default password.`);
+    }
+  }
+  return disabledCount;
+}
+
+export function provisionBootstrapAdmin(): { created: boolean; reason: string } {
+  const activeAdmin = db
+    .prepare(
+      `SELECT u.id, u.username
+       FROM users u
+       JOIN roles r ON r.id = u.role_id
+       WHERE r.name = 'Administrator' AND u.is_active = 1
+       LIMIT 1`
+    )
+    .get() as { id: number; username: string } | undefined;
+
+  if (activeAdmin) {
+    return { created: false, reason: 'active_admin_exists' };
+  }
+
+  const username = process.env.BOOTSTRAP_ADMIN_USERNAME?.trim() || '';
+  const email = process.env.BOOTSTRAP_ADMIN_EMAIL?.trim() || '';
+  const password = process.env.BOOTSTRAP_ADMIN_PASSWORD || '';
+  const fullName = process.env.BOOTSTRAP_ADMIN_FULL_NAME?.trim() || 'System Administrator';
+
+  if (!username || !email || !password) {
+    console.warn(
+      '[AUTH] No active Administrator account exists. Set BOOTSTRAP_ADMIN_USERNAME, BOOTSTRAP_ADMIN_EMAIL, and BOOTSTRAP_ADMIN_PASSWORD to provision an administrator.'
+    );
+    return { created: false, reason: 'bootstrap_env_missing' };
+  }
+
+  if (KNOWN_DEFAULT_PASSWORDS.includes(password.trim().toLowerCase())) {
+    console.error('[AUTH] Refusing BOOTSTRAP_ADMIN_PASSWORD because it matches a known insecure default password.');
+    return { created: false, reason: 'bootstrap_password_default_rejected' };
+  }
+
+  if (password.length < 8) {
+    console.error('[AUTH] Refusing BOOTSTRAP_ADMIN_PASSWORD because it must be at least 8 characters.');
+    return { created: false, reason: 'bootstrap_password_too_short' };
+  }
+
+  const existingAccount = db
+    .prepare('SELECT id, username FROM users WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?) LIMIT 1')
+    .get(username, email) as { id: number; username: string } | undefined;
+
+  if (existingAccount) {
+    console.warn(
+      `[AUTH] Bootstrap skipped: account "${existingAccount.username}" already exists (existing accounts are never overwritten).`
+    );
+    return { created: false, reason: 'existing_account_preserved' };
+  }
+
+  const adminRole = db.prepare("SELECT id FROM roles WHERE name = 'Administrator' LIMIT 1").get() as
+    | { id: number }
+    | undefined;
+  if (!adminRole) {
+    return { created: false, reason: 'admin_role_missing' };
+  }
+
+  const now = new Date().toISOString();
+  db.prepare(
+    'INSERT INTO users (username, email, full_name, password_hash, role_id, is_active, created_at) VALUES (?, ?, ?, ?, ?, 1, ?)'
+  ).run(username, email, fullName, hashPassword(password), adminRole.id, now);
+
+  console.log(`[AUTH] Provisioned bootstrap Administrator account "${username}".`);
+  return { created: true, reason: 'created' };
+}
+
 function seedRolesAndUsers() {
   const roleCount = (db.prepare('SELECT COUNT(*) as c FROM roles').get() as { c: number }).c;
   if (roleCount === 0) {
@@ -1035,21 +1146,8 @@ function seedRolesAndUsers() {
     }
   }
 
-  const userCount = (db.prepare('SELECT COUNT(*) as c FROM users').get() as { c: number }).c;
-  if (userCount === 0) {
-    const now = new Date().toISOString();
-    const getRoleId = (name: string) =>
-      (db.prepare('SELECT id FROM roles WHERE name = ?').get(name) as { id: number }).id;
-
-    const insertUser = db.prepare(
-      'INSERT INTO users (username, email, full_name, password_hash, role_id, is_active, created_at) VALUES (?, ?, ?, ?, ?, 1, ?)'
-    );
-    insertUser.run('admin', 'admin@warehouse-aiot.local', 'Alex Rivera', hashPassword('admin123'), getRoleId('Administrator'), now);
-    insertUser.run('manager', 'manager@warehouse-aiot.local', 'Priya Nair', hashPassword('manager123'), getRoleId('Warehouse Manager'), now);
-    insertUser.run('operator', 'operator@warehouse-aiot.local', 'Marcus Vance', hashPassword('operator123'), getRoleId('Operator'), now);
-    insertUser.run('analyst', 'analyst@warehouse-aiot.local', 'Elena Chen', hashPassword('analyst123'), getRoleId('Analyst'), now);
-    insertUser.run('viewer', 'viewer@warehouse-aiot.local', 'Samira Patel', hashPassword('viewer123'), getRoleId('Viewer'), now);
-  }
+  disableKnownDefaultPasswordAccounts();
+  provisionBootstrapAdmin();
 }
 
 function seedModelsAndSettings() {
@@ -1204,12 +1302,11 @@ export function seedLiveStructureIfEmpty() {
   `);
   upsertEndpoint.run('ble_latest', 'BLE Latest Telemetry', '/ble/telemetry/latest');
 
-  // Ensure LIVE dataset reflects strictly BLE Latest API (/ble/telemetry/latest) only
+  // Remove only deprecated external poll endpoints while preserving live hardware ingestion records
   db.prepare(`
     DELETE FROM raw_ble_observations
-    WHERE data_mode = 'LIVE' AND (source_endpoint IS NULL OR source_endpoint != 'ble_latest')
+    WHERE data_mode = 'LIVE' AND source_endpoint IN ('ble_history', 'uhf_latest', 'uhf_history')
   `).run();
-  db.prepare(`DELETE FROM uhf_rfid_observations`).run();
   db.prepare(`DELETE FROM gateway_api_endpoints WHERE endpoint_key != 'ble_latest'`).run();
 
   // Ensure gateways.ignoredIds exists (empty by default) and allow 4CA38FACA720 to connect

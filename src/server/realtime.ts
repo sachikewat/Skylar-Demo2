@@ -1,7 +1,8 @@
 import { WebSocketServer, WebSocket } from 'ws';
 import type { IncomingMessage, Server } from 'http';
 import type { DataMode } from '../types/index.ts';
-import { verifyToken } from './crypto.ts';
+import { verifyToken, type JwtPayload } from './crypto.ts';
+import { extractIngestCredentialsFromUpgrade, type IngestCredentialBundle } from './ingestAuth.ts';
 
 export interface BroadcastEvent {
   type: string;
@@ -10,60 +11,129 @@ export interface BroadcastEvent {
   ts: string;
 }
 
+export interface IngestMeta {
+  gatewayIdHint?: string;
+  url: string;
+  creds: IngestCredentialBundle;
+}
+
+type AugmentedUpgradeRequest = IncomingMessage & {
+  _gwHint?: string;
+  _ingestCreds?: IngestCredentialBundle;
+  _user?: JwtPayload;
+};
+
+export type DashboardWsAuthCheck = (
+  payload: JwtPayload,
+  req: IncomingMessage
+) => Promise<{ ok: boolean; reason?: string }> | { ok: boolean; reason?: string };
+
+export type IngestWsAuthCheck = (
+  req: IncomingMessage
+) => Promise<{ ok: boolean; status?: number; reason?: string; gatewayIdHint?: string }>;
+
 class RealtimeHub {
   private dashboardWss: WebSocketServer | null = null;
   private ingestWss: WebSocketServer | null = null;
-  private onIngestHandler: ((raw: unknown, meta: { gatewayIdHint?: string; url: string }) => Promise<unknown>) | null = null;
-  private onIngestAuthCheck: ((req: IncomingMessage) => Promise<{ ok: boolean; reason?: string; gatewayIdHint?: string }>) | null = null;
+  private onIngestHandler: ((raw: unknown, meta: IngestMeta) => Promise<unknown>) | null = null;
+  private onIngestAuthCheck: IngestWsAuthCheck | null = null;
+  private onDashboardAuthCheck: DashboardWsAuthCheck | null = null;
 
   init(
     httpServer: Server,
-    onIngest: (raw: unknown, meta: { gatewayIdHint?: string; url: string }) => Promise<unknown>,
-    onIngestAuth?: (req: IncomingMessage) => Promise<{ ok: boolean; reason?: string; gatewayIdHint?: string }>
+    onIngest: (raw: unknown, meta: IngestMeta) => Promise<unknown>,
+    onIngestAuth?: IngestWsAuthCheck,
+    onDashboardAuth?: DashboardWsAuthCheck
   ) {
     this.onIngestHandler = onIngest;
     this.onIngestAuthCheck = onIngestAuth ?? null;
+    this.onDashboardAuthCheck = onDashboardAuth ?? null;
     this.dashboardWss = new WebSocketServer({ noServer: true });
     this.ingestWss = new WebSocketServer({ noServer: true });
 
     httpServer.on('upgrade', async (request, socket, head) => {
-      const urlStr = request.url || '';
-      if (urlStr.startsWith('/ws/ingest')) {
+      const rejectUpgrade = (statusCode: number, reasonText: string) => {
+        if (!socket.destroyed) {
+          socket.write(`HTTP/1.1 ${statusCode} ${reasonText}\r\nConnection: close\r\n\r\n`);
+          socket.destroy();
+        }
+      };
+
+      const rawUrl = request.url || '';
+      if (!rawUrl || !rawUrl.startsWith('/') || rawUrl.startsWith('//') || rawUrl.includes('\0')) {
+        return rejectUpgrade(400, 'Bad Request');
+      }
+
+      const upgradeHeader = String(request.headers.upgrade || '').toLowerCase();
+      const connectionHeader = String(request.headers.connection || '').toLowerCase();
+      if (upgradeHeader !== 'websocket' || !connectionHeader.includes('upgrade')) {
+        return rejectUpgrade(400, 'Bad Request');
+      }
+
+      let parsedUrl: URL;
+      try {
+        parsedUrl = new URL(rawUrl, 'http://localhost');
+      } catch {
+        return rejectUpgrade(400, 'Bad Request');
+      }
+
+      if (parsedUrl.pathname === '/ws/ingest') {
         if (this.onIngestAuthCheck) {
           try {
             const auth = await this.onIngestAuthCheck(request);
             if (!auth.ok) {
-              socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
-              socket.destroy();
-              return;
+              const code = auth.status === 403 ? 403 : 401;
+              return rejectUpgrade(code, code === 403 ? 'Forbidden' : 'Unauthorized');
             }
-            (request as IncomingMessage & { _gwHint?: string })._gwHint = auth.gatewayIdHint;
+            const aug = request as AugmentedUpgradeRequest;
+            aug._gwHint = auth.gatewayIdHint;
+            aug._ingestCreds = extractIngestCredentialsFromUpgrade(request);
           } catch {
-            socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
-            socket.destroy();
-            return;
+            return rejectUpgrade(401, 'Unauthorized');
           }
         }
         this.ingestWss?.handleUpgrade(request, socket, head, (ws) => {
           this.ingestWss?.emit('connection', ws, request);
         });
-      } else if (urlStr.startsWith('/ws')) {
-        // Optional JWT verification when token query param is passed on /ws
-        try {
-          const parsedUrl = new URL(urlStr, 'http://localhost');
-          const token = parsedUrl.searchParams.get('token');
-          if (token && !verifyToken(token)) {
-            socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
-            socket.destroy();
-            return;
-          }
-        } catch {
-          // ignore URL parse issues
+        return;
+      }
+
+      if (parsedUrl.pathname === '/ws') {
+        const authHeader = typeof request.headers.authorization === 'string' ? request.headers.authorization : '';
+        const headerToken = /^Bearer\s+/i.test(authHeader)
+          ? authHeader.replace(/^Bearer\s+/i, '').trim()
+          : '';
+        const queryToken = parsedUrl.searchParams.get('token')?.trim() || '';
+        const token = headerToken || queryToken;
+
+        if (!token) {
+          return rejectUpgrade(401, 'Unauthorized');
         }
+
+        const decoded = verifyToken(token);
+        if (!decoded) {
+          return rejectUpgrade(401, 'Unauthorized');
+        }
+
+        if (this.onDashboardAuthCheck) {
+          try {
+            const check = await this.onDashboardAuthCheck(decoded, request);
+            if (!check.ok) {
+              return rejectUpgrade(401, 'Unauthorized');
+            }
+          } catch {
+            return rejectUpgrade(401, 'Unauthorized');
+          }
+        }
+
+        (request as AugmentedUpgradeRequest)._user = decoded;
         this.dashboardWss?.handleUpgrade(request, socket, head, (ws) => {
           this.dashboardWss?.emit('connection', ws, request);
         });
+        return;
       }
+
+      return rejectUpgrade(404, 'Not Found');
     });
 
     this.dashboardWss.on('connection', (ws) => {
@@ -77,7 +147,9 @@ class RealtimeHub {
     });
 
     this.ingestWss.on('connection', (ws, req) => {
-      const gwHint = (req as IncomingMessage & { _gwHint?: string })._gwHint;
+      const aug = req as AugmentedUpgradeRequest;
+      const gwHint = aug._gwHint;
+      const creds = aug._ingestCreds || extractIngestCredentialsFromUpgrade(req);
       ws.send(JSON.stringify({ status: 'connected', channel: 'ble-live-ingest', gateway_id: gwHint ?? null }));
       ws.on('message', async (data) => {
         try {
@@ -86,6 +158,7 @@ class RealtimeHub {
             const result = await this.onIngestHandler(parsed, {
               gatewayIdHint: gwHint,
               url: req.url || '/ws/ingest',
+              creds,
             });
             ws.send(JSON.stringify({ status: 'ok', result }));
           }

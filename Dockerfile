@@ -14,7 +14,8 @@ RUN npm install --no-audit --no-fund --legacy-peer-deps
 
 COPY . .
 
-RUN npm run build \
+RUN npm run lint \
+  && npm run build \
   && npm prune --omit=dev --legacy-peer-deps
 
 FROM node:22-bookworm-slim AS runner
@@ -23,6 +24,7 @@ WORKDIR /app
 
 ENV NODE_ENV=production
 ENV PORT=3000
+ENV DATA_DIR=/app/data
 
 COPY --from=builder /app/package.json ./
 COPY --from=builder /app/node_modules ./node_modules

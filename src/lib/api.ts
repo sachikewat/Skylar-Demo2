@@ -76,7 +76,7 @@ export async function apiFetch<T = unknown>(
       const contentType = res.headers.get('content-type') || '';
       const data = contentType.includes('application/json') ? await res.json() : await res.text();
       if (!res.ok) {
-        if (res.status === 401 && !url.startsWith('/api/auth/login')) {
+        if (res.status === 401 && !url.startsWith('/api/auth/')) {
           setApiToken(null);
           unauthorizedHandler?.();
         }

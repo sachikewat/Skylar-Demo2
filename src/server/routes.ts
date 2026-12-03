@@ -1,5 +1,4 @@
 import express, { type Request, type Response, type NextFunction } from 'express';
-import crypto from 'crypto';
 import {
   db,
   getGatewayZonesMap,
@@ -11,10 +10,12 @@ import {
   getLatestLiveTagSnapshots,
   getLatestLiveTelemetrySummary,
   isGatewayIgnored,
+  isKnownDefaultPassword,
 } from './db.ts';
-import { hashPassword, verifyPassword, signToken, verifyToken, encryptCredential, decryptCredential, maskSecret, type JwtPayload } from './crypto.ts';
+import { hashPassword, verifyPassword, signToken, verifyToken, encryptCredential, type JwtPayload } from './crypto.ts';
 import { processObservation, recordRejectedPacket, touchLiveGatewayHeartbeat, updateCongestionSnapshot, logGatewayEvent } from './analytics.ts';
 import { normalizeGaoIngestion, normalizeHardwareId } from './gaoAdapter.ts';
+import { authorizeLiveGatewayIngest, extractIngestCredentialsFromExpress } from './ingestAuth.ts';
 import { liveManager } from './liveManager.ts';
 import { gatewayApiService, type GatewayApiEndpointKey } from './gatewayApiService.ts';
 import { realtimeHub } from './realtime.ts';
@@ -77,8 +78,13 @@ function authMiddleware(req: AuthedRequest, res: Response, next: NextFunction) {
   if (header && header.startsWith('Bearer ')) {
     const decoded = verifyToken(header.slice(7));
     if (decoded) {
-      req.user = decoded;
-      return next();
+      const activeUser = db
+        .prepare('SELECT id FROM users WHERE id = ? AND is_active = 1')
+        .get(decoded.userId) as { id: number } | undefined;
+      if (activeUser) {
+        req.user = decoded;
+        return next();
+      }
     }
   }
   return res.status(401).json({ error: 'Authentication required' });
@@ -185,74 +191,126 @@ export function createApiRouter() {
     });
   });
 
+  router.get('/auth/setup-status', (_req: Request, res: Response) => {
+    const activeCount = (db.prepare('SELECT COUNT(*) as c FROM users WHERE is_active = 1').get() as { c: number }).c;
+    return res.json({ setupRequired: activeCount === 0 });
+  });
+
+  router.post('/auth/setup', rateLimit('auth-setup', 15, 60_000), (req: Request, res: Response) => {
+    const activeCount = (db.prepare('SELECT COUNT(*) as c FROM users WHERE is_active = 1').get() as { c: number }).c;
+    if (activeCount > 0) {
+      return res.status(403).json({ error: 'Initial administrator setup is already completed. Please sign in.' });
+    }
+
+    const body = req.body || {};
+    const username = typeof body.username === 'string' ? body.username.trim() : '';
+    const email = typeof body.email === 'string' ? body.email.trim() : '';
+    const fullName = typeof body.full_name === 'string' && body.full_name.trim() ? body.full_name.trim() : 'System Administrator';
+    const password = typeof body.password === 'string' ? body.password : '';
+
+    if (!username || !/^[a-zA-Z0-9_.-]{3,64}$/.test(username)) {
+      return res.status(400).json({ error: 'Username must be 3-64 characters (letters, numbers, ., _, -).' });
+    }
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({ error: 'A valid email address is required.' });
+    }
+    if (password.length < 8) {
+      return res.status(400).json({ error: 'Password must be at least 8 characters.' });
+    }
+    if (isKnownDefaultPassword(password)) {
+      return res.status(400).json({ error: 'Known default passwords (e.g. admin123) are not allowed. Choose a unique password.' });
+    }
+
+    const existingAccount = db
+      .prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?) LIMIT 1')
+      .get(username, email) as { id: number } | undefined;
+    if (existingAccount) {
+      return res.status(409).json({
+        error: 'That username or email belongs to an existing/deactivated account. Choose a different username and email.',
+      });
+    }
+
+    const adminRole = db.prepare("SELECT id, name, permissions_json FROM roles WHERE name = 'Administrator' LIMIT 1").get() as
+      | { id: number; name: string; permissions_json: string }
+      | undefined;
+    if (!adminRole) {
+      return res.status(500).json({ error: 'Administrator role is missing from database.' });
+    }
+
+    const now = new Date().toISOString();
+    const insertRes = db
+      .prepare(
+        'INSERT INTO users (username, email, full_name, password_hash, role_id, is_active, created_at, last_login_at) VALUES (?, ?, ?, ?, ?, 1, ?, ?)'
+      )
+      .run(username, email, fullName, hashPassword(password), adminRole.id, now, now);
+
+    const userId = Number(insertRes.lastInsertRowid);
+    const permissions = JSON.parse(adminRole.permissions_json) as string[];
+    const token = signToken({
+      userId,
+      username,
+      roleName: adminRole.name,
+      permissions,
+    });
+
+    logAudit({
+      user: { userId, username, roleName: adminRole.name, permissions },
+      action: 'SETUP_ADMIN',
+      resourceType: 'session',
+      resourceId: username,
+      ip: req.ip,
+      dataMode: 'LIVE',
+    });
+
+    return res.status(201).json({
+      user: {
+        id: userId,
+        username,
+        email,
+        full_name: fullName,
+        role_id: adminRole.id,
+        role_name: adminRole.name,
+        permissions,
+        is_active: true,
+        created_at: now,
+        last_login_at: now,
+      },
+      token,
+    });
+  });
+
   // ---------------- LIVE HARDWARE & GAO BLE GATEWAY INGESTION ----------------
-  const verifyIngestAuth = (req: Request, targetGatewayId?: string): { ok: boolean; error?: string } => {
-    const providedApiKey =
-      (req.headers['x-api-key'] as string | undefined) ||
-      (req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.replace('Bearer ', '') : undefined) ||
-      (typeof req.query.api_key === 'string' ? req.query.api_key : undefined);
-
-    const configuredKey = process.env.LIVE_INGEST_API_KEY;
-    if (configuredKey && providedApiKey !== configuredKey) {
-      return { ok: false, error: 'Invalid ingestion API key' };
-    }
-
-    if (targetGatewayId) {
-      const gw = db
-        .prepare(
-          `SELECT gateway_id, auth_type, auth_credentials_enc
-           FROM gateways
-           WHERE data_mode = 'LIVE'
-             AND (gateway_id = ? OR REPLACE(REPLACE(UPPER(gateway_id), ':', ''), '-', '') = ?)
-           LIMIT 1`
-        )
-        .get(targetGatewayId, targetGatewayId.replace(/[:-]/g, '').toUpperCase()) as
-        | { gateway_id: string; auth_type: string; auth_credentials_enc: string }
-        | undefined;
-
-      if (gw && gw.auth_type !== 'none' && gw.auth_credentials_enc) {
-        const expected = decryptCredential(gw.auth_credentials_enc);
-        if (expected) {
-          if (gw.auth_type === 'basic') {
-            const authHdr = req.headers.authorization || '';
-            const decoded = authHdr.startsWith('Basic ')
-              ? Buffer.from(authHdr.slice(6), 'base64').toString('utf8')
-              : '';
-            if (decoded !== expected) {
-              return { ok: false, error: `Gateway ${gw.gateway_id} basic authentication failed` };
-            }
-          } else if (providedApiKey !== expected) {
-            return { ok: false, error: `Gateway ${gw.gateway_id} ${gw.auth_type} credential verification failed` };
-          }
-        }
-      }
-    }
-    return { ok: true };
-  };
-
   const ingestLivePayload = async (req: Request, res: Response, forcedGatewayId?: string) => {
     const queryGw = typeof req.query.gateway_id === 'string' ? req.query.gateway_id : undefined;
     const candidateGw = forcedGatewayId || queryGw;
-    const authCheck = verifyIngestAuth(req, candidateGw);
+    const creds = extractIngestCredentialsFromExpress(req);
+    const authCheck = authorizeLiveGatewayIngest({
+      routeGatewayId: forcedGatewayId,
+      queryGatewayId: queryGw,
+      rawBody: req.body,
+      creds,
+      requireGatewayIdentity: true,
+    });
+
     if (!authCheck.ok) {
       recordRejectedPacket({
         gatewayId: candidateGw,
         reason: authCheck.error || 'Unauthorized ingestion request',
         dataMode: 'LIVE',
       });
-      return res.status(401).json({ error: authCheck.error || 'Unauthorized' });
+      return res.status(authCheck.status).json({ error: authCheck.error || 'Unauthorized' });
     }
 
     try {
       const batch = normalizeGaoIngestion(req.body, {
-        defaultGatewayId: candidateGw,
+        defaultGatewayId: authCheck.primaryGatewayId || candidateGw,
       });
 
       if (batch.observations.length === 0 && !batch.isHeartbeat) {
         const errMsg =
           'No valid BLE observations found. Expected beacon_id/mac, gateway_id/gateway_mac/gmac, and numeric rssi (-120..20 dBm).';
         recordRejectedPacket({
-          gatewayId: candidateGw || batch.gatewayIds[0],
+          gatewayId: authCheck.primaryGatewayId || candidateGw || batch.gatewayIds[0],
           reason: errMsg,
           rawSnippet: typeof req.body === 'string' ? req.body : JSON.stringify(req.body || {}),
           dataMode: 'LIVE',
@@ -269,7 +327,13 @@ export function createApiRouter() {
 
       const results = [];
       for (const item of batch.observations) {
-        const result = await processObservation(item, 'LIVE');
+        const result = await processObservation(
+          {
+            ...item,
+            source_endpoint: item.source_endpoint || 'live_http_ingest',
+          },
+          'LIVE'
+        );
         results.push(result);
       }
 
@@ -284,7 +348,7 @@ export function createApiRouter() {
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : 'Invalid observation payload';
       recordRejectedPacket({
-        gatewayId: candidateGw,
+        gatewayId: authCheck.primaryGatewayId || candidateGw,
         reason: errMsg,
         rawSnippet: typeof req.body === 'string' ? req.body : JSON.stringify(req.body || {}),
         dataMode: 'LIVE',
@@ -300,12 +364,23 @@ export function createApiRouter() {
     ingestLivePayload(req, res, req.params.gatewayId)
   );
   router.all('/live/gao/heartbeat/:gatewayId', liveRateLimiter, (req: Request, res: Response) => {
-    const authCheck = verifyIngestAuth(req, req.params.gatewayId);
+    const queryGw = typeof req.query.gateway_id === 'string' ? req.query.gateway_id : undefined;
+    const authCheck = authorizeLiveGatewayIngest({
+      routeGatewayId: req.params.gatewayId,
+      queryGatewayId: queryGw,
+      rawBody: req.body,
+      creds: extractIngestCredentialsFromExpress(req),
+      requireGatewayIdentity: true,
+    });
     if (!authCheck.ok) {
-      recordRejectedPacket({ gatewayId: req.params.gatewayId, reason: authCheck.error || 'Unauthorized heartbeat', dataMode: 'LIVE' });
-      return res.status(401).json({ error: authCheck.error || 'Unauthorized' });
+      recordRejectedPacket({
+        gatewayId: req.params.gatewayId,
+        reason: authCheck.error || 'Unauthorized heartbeat',
+        dataMode: 'LIVE',
+      });
+      return res.status(authCheck.status).json({ error: authCheck.error || 'Unauthorized' });
     }
-    const gwId = touchLiveGatewayHeartbeat(req.params.gatewayId);
+    const gwId = touchLiveGatewayHeartbeat(authCheck.primaryGatewayId || req.params.gatewayId);
     return res.json({ ok: true, gateway_id: gwId, status: 'ONLINE', ts: new Date().toISOString() });
   });
 

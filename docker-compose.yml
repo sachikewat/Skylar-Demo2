@@ -10,9 +10,14 @@ services:
       NODE_ENV: production
       PORT: ${PORT:-3000}
       APP_URL: ${APP_URL:-http://localhost:3000}
-      JWT_SECRET: ${JWT_SECRET:-change-me-in-production-ble-analytics-jwt-key}
-      CREDENTIALS_SECRET: ${CREDENTIALS_SECRET:-change-me-in-production-32-char-aes-key}
-      LIVE_INGEST_API_KEY: ${LIVE_INGEST_API_KEY:-}
+      DATA_DIR: ${DATA_DIR:-/app/data}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set to a strong 32+ char secret}
+      CREDENTIALS_SECRET: ${CREDENTIALS_SECRET:?CREDENTIALS_SECRET must be set to a strong 32+ char secret}
+      LIVE_INGEST_API_KEY: ${LIVE_INGEST_API_KEY:?LIVE_INGEST_API_KEY must be set}
+      BOOTSTRAP_ADMIN_USERNAME: ${BOOTSTRAP_ADMIN_USERNAME:-}
+      BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
+      BOOTSTRAP_ADMIN_FULL_NAME: ${BOOTSTRAP_ADMIN_FULL_NAME:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
     volumes:
       - ble_analytics_data:/app/data

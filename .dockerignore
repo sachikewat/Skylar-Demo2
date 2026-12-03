@@ -11,11 +11,12 @@ data/
 *.db
 *.db-wal
 *.db-shm
+*.sqlite*
 *.log
 .DS_Store
-Dockerfile
 docker-compose.yml
 .dockerignore
 render.yaml
 README.md
 public/assets/aistudio/
+tests/

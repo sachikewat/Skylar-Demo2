@@ -3,14 +3,15 @@ import express from 'express';
 import http from 'http';
 import path from 'path';
 import fs from 'fs';
+import { validateProductionSecrets } from './src/server/crypto.ts';
 import { db, initDatabase } from './src/server/db.ts';
 import { createApiRouter } from './src/server/routes.ts';
 import { realtimeHub } from './src/server/realtime.ts';
 import { processObservation, recordRejectedPacket, touchLiveGatewayHeartbeat } from './src/server/analytics.ts';
 import { normalizeGaoIngestion } from './src/server/gaoAdapter.ts';
+import { authorizeLiveGatewayIngest, extractIngestCredentialsFromUpgrade } from './src/server/ingestAuth.ts';
 import { liveManager } from './src/server/liveManager.ts';
 import { gatewayApiService } from './src/server/gatewayApiService.ts';
-import { decryptCredential } from './src/server/crypto.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const DIST_DIR = path.resolve(process.cwd(), 'dist');
@@ -20,6 +21,9 @@ const IS_PROD =
   (Boolean(process.env.K_SERVICE) && fs.existsSync(DIST_DIR));
 
 async function bootstrap() {
+  // Validate production secrets before initializing database or listening on sockets
+  validateProductionSecrets();
+
   initDatabase();
   liveManager.startWatchdog();
   gatewayApiService.startPolling();
@@ -48,21 +52,39 @@ async function bootstrap() {
 
   const httpServer = http.createServer(app);
 
-  // Attach WebSockets (/ws for dashboard broadcasts, /ws/ingest for live hardware telemetry)
+  // Attach WebSockets (/ws for authenticated dashboard broadcasts, /ws/ingest for authorized live hardware telemetry)
   realtimeHub.init(
     httpServer,
     async (raw, meta) => {
-      const batch = normalizeGaoIngestion(raw, { defaultGatewayId: meta.gatewayIdHint });
-      if (batch.observations.length === 0 && !batch.isHeartbeat) {
-        const reason = 'WebSocket observation requires beacon_id/mac, gateway_id/gmac, and numeric rssi (-120..20 dBm)';
+      const auth = authorizeLiveGatewayIngest({
+        queryGatewayId: meta.gatewayIdHint,
+        rawBody: raw,
+        creds: meta.creds,
+        requireGatewayIdentity: true,
+      });
+      if (!auth.ok) {
+        const reason = auth.error || 'Unauthorized WebSocket BLE observation';
         recordRejectedPacket({
-          gatewayId: meta.gatewayIdHint || batch.gatewayIds[0],
+          gatewayId: meta.gatewayIdHint,
           reason,
           rawSnippet: typeof raw === 'string' ? raw : JSON.stringify(raw),
           dataMode: 'LIVE',
         });
         throw new Error(reason);
       }
+
+      const batch = normalizeGaoIngestion(raw, { defaultGatewayId: auth.primaryGatewayId || meta.gatewayIdHint });
+      if (batch.observations.length === 0 && !batch.isHeartbeat) {
+        const reason = 'WebSocket observation requires beacon_id/mac, gateway_id/gmac, and numeric rssi (-120..20 dBm)';
+        recordRejectedPacket({
+          gatewayId: auth.primaryGatewayId || meta.gatewayIdHint || batch.gatewayIds[0],
+          reason,
+          rawSnippet: typeof raw === 'string' ? raw : JSON.stringify(raw),
+          dataMode: 'LIVE',
+        });
+        throw new Error(reason);
+      }
+
       const results = [];
       if (batch.isHeartbeat && batch.observations.length === 0) {
         for (const gwId of batch.gatewayIds) {
@@ -70,39 +92,47 @@ async function bootstrap() {
         }
       }
       for (const item of batch.observations) {
-        results.push(await processObservation(item, 'LIVE'));
+        results.push(
+          await processObservation(
+            {
+              ...item,
+              source_endpoint: item.source_endpoint || 'live_ws_ingest',
+            },
+            'LIVE'
+          )
+        );
       }
       return results;
     },
     async (req) => {
       const url = new URL(req.url || '/ws/ingest', 'http://localhost');
-      const gwHint = url.searchParams.get('gateway_id') || undefined;
-      const provided =
-        (req.headers['x-api-key'] as string | undefined) ||
-        (req.headers.authorization ? req.headers.authorization.replace(/^Bearer\s+/i, '') : undefined) ||
-        url.searchParams.get('api_key') ||
-        url.searchParams.get('token') ||
-        undefined;
+      const gwHint = url.searchParams.get('gateway_id')?.trim() || undefined;
+      const creds = extractIngestCredentialsFromUpgrade(req);
+      const auth = authorizeLiveGatewayIngest({
+        queryGatewayId: gwHint,
+        creds,
+        requireGatewayIdentity: false,
+      });
 
-      const globalKey = process.env.LIVE_INGEST_API_KEY;
-      if (globalKey && provided !== globalKey) {
-        recordRejectedPacket({ gatewayId: gwHint, reason: 'WebSocket /ws/ingest unauthorized API key', dataMode: 'LIVE' });
-        return { ok: false, reason: 'Invalid ingestion API key' };
+      if (!auth.ok) {
+        recordRejectedPacket({
+          gatewayId: gwHint,
+          reason: auth.error || 'WebSocket /ws/ingest unauthorized connection',
+          dataMode: 'LIVE',
+        });
+        return { ok: false, status: auth.status, reason: auth.error };
       }
 
-      if (gwHint) {
-        const gw = db
-          .prepare("SELECT auth_type, auth_credentials_enc FROM gateways WHERE gateway_id = ? AND data_mode = 'LIVE'")
-          .get(gwHint) as { auth_type: string; auth_credentials_enc: string } | undefined;
-        if (gw && gw.auth_type !== 'none' && gw.auth_credentials_enc) {
-          const expected = decryptCredential(gw.auth_credentials_enc);
-          if (expected && provided !== expected) {
-            recordRejectedPacket({ gatewayId: gwHint, reason: 'WebSocket gateway credential mismatch', dataMode: 'LIVE' });
-            return { ok: false, reason: 'Gateway credential mismatch' };
-          }
-        }
+      return { ok: true, gatewayIdHint: auth.primaryGatewayId || gwHint };
+    },
+    (decoded) => {
+      const activeUser = db
+        .prepare('SELECT id FROM users WHERE id = ? AND is_active = 1')
+        .get(decoded.userId) as { id: number } | undefined;
+      if (!activeUser) {
+        return { ok: false, reason: 'User account is inactive or does not exist' };
       }
-      return { ok: true, gatewayIdHint: gwHint };
+      return { ok: true };
     }
   );
 

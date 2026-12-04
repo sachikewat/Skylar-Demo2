@@ -10,6 +10,7 @@ import {
   getLatestLiveTagSnapshots,
   getLatestLiveTelemetrySummary,
   isGatewayIgnored,
+  isKnownDefaultPassword,
 } from './db.ts';
 import { hashPassword, verifyPassword, signToken, verifyToken, encryptCredential, type JwtPayload } from './crypto.ts';
 import { processObservation, recordRejectedPacket, touchLiveGatewayHeartbeat, updateCongestionSnapshot, logGatewayEvent } from './analytics.ts';
@@ -186,6 +187,173 @@ export function createApiRouter() {
     const { password_hash: _ph, permissions_json: _pj, ...safeUser } = row;
     return res.json({
       user: { ...safeUser, permissions, is_active: Boolean(row.is_active) },
+      token,
+    });
+  });
+
+  router.get('/auth/setup-status', (_req: Request, res: Response) => {
+    const activeCount = (db.prepare('SELECT COUNT(*) as c FROM users WHERE is_active = 1').get() as { c: number }).c;
+    return res.json({ setupRequired: activeCount === 0 });
+  });
+
+  router.post('/auth/setup', rateLimit('auth-setup', 15, 60_000), (req: Request, res: Response) => {
+    const activeCount = (db.prepare('SELECT COUNT(*) as c FROM users WHERE is_active = 1').get() as { c: number }).c;
+    if (activeCount > 0) {
+      return res.status(403).json({ error: 'Initial administrator setup is already completed. Please sign in.' });
+    }
+
+    const body = req.body || {};
+    const username = typeof body.username === 'string' ? body.username.trim() : '';
+    const email = typeof body.email === 'string' ? body.email.trim() : '';
+    const fullName = typeof body.full_name === 'string' && body.full_name.trim() ? body.full_name.trim() : 'System Administrator';
+    const password = typeof body.password === 'string' ? body.password : '';
+
+    if (!username || !/^[a-zA-Z0-9_.-]{3,64}$/.test(username)) {
+      return res.status(400).json({ error: 'Username must be 3-64 characters (letters, numbers, ., _, -).' });
+    }
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({ error: 'A valid email address is required.' });
+    }
+    if (password.length < 8) {
+      return res.status(400).json({ error: 'Password must be at least 8 characters.' });
+    }
+    if (isKnownDefaultPassword(password)) {
+      return res.status(400).json({ error: 'Known default passwords (e.g. admin123) are not allowed. Choose a unique password.' });
+    }
+
+    const existingAccount = db
+      .prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?) LIMIT 1')
+      .get(username, email) as { id: number } | undefined;
+    if (existingAccount) {
+      return res.status(409).json({
+        error: 'That username or email belongs to an existing/deactivated account. Choose a different username and email.',
+      });
+    }
+
+    const adminRole = db.prepare("SELECT id, name, permissions_json FROM roles WHERE name = 'Administrator' LIMIT 1").get() as
+      | { id: number; name: string; permissions_json: string }
+      | undefined;
+    if (!adminRole) {
+      return res.status(500).json({ error: 'Administrator role is missing from database.' });
+    }
+
+    const now = new Date().toISOString();
+    const insertRes = db
+      .prepare(
+        'INSERT INTO users (username, email, full_name, password_hash, role_id, is_active, created_at, last_login_at) VALUES (?, ?, ?, ?, ?, 1, ?, ?)'
+      )
+      .run(username, email, fullName, hashPassword(password), adminRole.id, now, now);
+
+    const userId = Number(insertRes.lastInsertRowid);
+    const permissions = JSON.parse(adminRole.permissions_json) as string[];
+    const token = signToken({
+      userId,
+      username,
+      roleName: adminRole.name,
+      permissions,
+    });
+
+    logAudit({
+      user: { userId, username, roleName: adminRole.name, permissions },
+      action: 'SETUP_ADMIN',
+      resourceType: 'session',
+      resourceId: username,
+      ip: req.ip,
+      dataMode: 'LIVE',
+    });
+
+    return res.status(201).json({
+      user: {
+        id: userId,
+        username,
+        email,
+        full_name: fullName,
+        role_id: adminRole.id,
+        role_name: adminRole.name,
+        permissions,
+        is_active: true,
+        created_at: now,
+        last_login_at: now,
+      },
+      token,
+    });
+  });
+
+  router.post('/auth/register', rateLimit('auth-register', 10, 60_000), (req: Request, res: Response) => {
+    const body = req.body || {};
+    const username = typeof body.username === 'string' ? body.username.trim() : '';
+    const email = typeof body.email === 'string' ? body.email.trim() : '';
+    const fullName = typeof body.full_name === 'string' && body.full_name.trim() ? body.full_name.trim() : username;
+    const password = typeof body.password === 'string' ? body.password : '';
+
+    if (!username || !/^[a-zA-Z0-9_.-]{3,64}$/.test(username)) {
+      return res.status(400).json({ error: 'Username must be 3-64 characters (letters, numbers, ., _, -).' });
+    }
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({ error: 'A valid email address is required.' });
+    }
+    if (password.length < 8) {
+      return res.status(400).json({ error: 'Password must be at least 8 characters.' });
+    }
+    if (isKnownDefaultPassword(password)) {
+      return res.status(400).json({ error: 'Known default passwords (e.g. admin123) are not allowed. Choose a unique password.' });
+    }
+
+    const existingAccount = db
+      .prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?) LIMIT 1')
+      .get(username, email) as { id: number } | undefined;
+    if (existingAccount) {
+      return res.status(409).json({
+        error: 'An account with this username or email already exists.',
+      });
+    }
+
+    // Self-registration always assigns least-privilege Viewer role (never honors client-supplied role)
+    const viewerRole = db.prepare("SELECT id, name, permissions_json FROM roles WHERE name = 'Viewer' LIMIT 1").get() as
+      | { id: number; name: string; permissions_json: string }
+      | undefined;
+    if (!viewerRole) {
+      return res.status(500).json({ error: 'Viewer role is missing from database.' });
+    }
+
+    const now = new Date().toISOString();
+    const insertRes = db
+      .prepare(
+        'INSERT INTO users (username, email, full_name, password_hash, role_id, is_active, created_at, last_login_at) VALUES (?, ?, ?, ?, ?, 1, ?, ?)'
+      )
+      .run(username, email, fullName, hashPassword(password), viewerRole.id, now, now);
+
+    const userId = Number(insertRes.lastInsertRowid);
+    const permissions = JSON.parse(viewerRole.permissions_json) as string[];
+    const token = signToken({
+      userId,
+      username,
+      roleName: viewerRole.name,
+      permissions,
+    });
+
+    logAudit({
+      user: { userId, username, roleName: viewerRole.name, permissions },
+      action: 'REGISTER',
+      resourceType: 'session',
+      resourceId: username,
+      ip: req.ip,
+      dataMode: 'LIVE',
+    });
+
+    return res.status(201).json({
+      user: {
+        id: userId,
+        username,
+        email,
+        full_name: fullName,
+        role_id: viewerRole.id,
+        role_name: viewerRole.name,
+        permissions,
+        is_active: true,
+        created_at: now,
+        last_login_at: now,
+      },
       token,
     });
   });

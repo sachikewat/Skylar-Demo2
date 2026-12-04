@@ -48,6 +48,8 @@ interface AppContextValue {
   user: User | null;
   authLoading: boolean;
   login: (username: string, password: string) => Promise<void>;
+  setupAdmin: (params: { username: string; email: string; full_name: string; password: string }) => Promise<void>;
+  register: (params: { username: string; email: string; full_name: string; password: string }) => Promise<void>;
   logout: () => void;
   wsConnected: boolean;
   reconnectWs: () => void;
@@ -283,6 +285,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     notify('success', `Signed in as ${res.user.full_name} (${res.user.role_name})`);
   };
 
+  const setupAdmin = async (params: { username: string; email: string; full_name: string; password: string }) => {
+    const res = await apiFetch<{ user: User; token: string }>('/api/auth/setup', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+    setApiToken(res.token);
+    setUser(res.user);
+    setActivePage('overview');
+    refreshSimulator();
+    setRefreshTick((t) => t + 1);
+    notify('success', `Administrator "${res.user.username}" created and signed in.`);
+  };
+
+  const register = async (params: { username: string; email: string; full_name: string; password: string }) => {
+    const res = await apiFetch<{ user: User; token: string }>('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+    setApiToken(res.token);
+    setUser(res.user);
+    setActivePage('overview');
+    refreshSimulator();
+    setRefreshTick((t) => t + 1);
+    notify('success', `Account "${res.user.username}" created (${res.user.role_name}).`);
+  };
+
   const logout = () => {
     setApiToken(null);
     setUser(null);
@@ -307,6 +335,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         user,
         authLoading,
         login,
+        setupAdmin,
+        register,
         logout,
         wsConnected,
         reconnectWs,

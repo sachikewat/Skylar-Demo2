@@ -832,5 +832,147 @@ test('5. Existing records across assets, beacons, observations, anomalies, movem
   checkDb.close();
 });
 
+test('6. One-time initial administrator setup works only when zero active users exist, blocks default passwords, and locks afterward', async () => {
+  const dataDir = createTempDataDir();
+  const srv = await startTestServer({ DATA_DIR: dataDir });
+
+  try {
+    const statusBefore = await fetch(`${srv.baseUrl}/api/auth/setup-status`);
+    assert.equal(statusBefore.status, 200);
+    assert.deepEqual(await statusBefore.json(), { setupRequired: true });
+
+    const rejectDefault = await fetch(`${srv.baseUrl}/api/auth/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'siteadmin',
+        email: 'siteadmin@example.com',
+        password: 'admin123',
+      }),
+    });
+    assert.equal(rejectDefault.status, 400);
+
+    const rejectShort = await fetch(`${srv.baseUrl}/api/auth/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'siteadmin',
+        email: 'siteadmin@example.com',
+        password: 'short',
+      }),
+    });
+    assert.equal(rejectShort.status, 400);
+
+    const setupOk = await fetch(`${srv.baseUrl}/api/auth/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'siteadmin',
+        email: 'siteadmin@example.com',
+        full_name: 'Site Administrator',
+        password: 'SiteAdmin!2026Strong',
+      }),
+    });
+    assert.equal(setupOk.status, 201);
+    const setupBody = (await setupOk.json()) as { token: string; user: { username: string; role_name: string } };
+    assert.equal(setupBody.user.username, 'siteadmin');
+    assert.equal(setupBody.user.role_name, 'Administrator');
+    assert.ok(setupBody.token.length > 20);
+
+    const statusAfter = await fetch(`${srv.baseUrl}/api/auth/setup-status`);
+    assert.equal(statusAfter.status, 200);
+    assert.deepEqual(await statusAfter.json(), { setupRequired: false });
+
+    const lockOut = await fetch(`${srv.baseUrl}/api/auth/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'attacker',
+        email: 'attacker@example.com',
+        password: 'Attacker!2026Strong',
+      }),
+    });
+    assert.equal(lockOut.status, 403);
+  } finally {
+    await srv.stop();
+  }
+});
+
+test('7. Self-service Sign Up (/api/auth/register) validates password rules, blocks duplicates, and enforces Viewer least-privilege role', async () => {
+  const dataDir = createTempDataDir();
+  const srv = await startTestServer({
+    DATA_DIR: dataDir,
+    BOOTSTRAP_ADMIN_USERNAME: 'bootadmin',
+    BOOTSTRAP_ADMIN_EMAIL: 'bootadmin@example.com',
+    BOOTSTRAP_ADMIN_PASSWORD: 'BootAdmin!2026Strong',
+  });
+
+  try {
+    const rejectDefault = await fetch(`${srv.baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'newuser',
+        email: 'newuser@example.com',
+        password: 'admin123',
+      }),
+    });
+    assert.equal(rejectDefault.status, 400);
+
+    // Attempt to self-assign Administrator role -> must still receive Viewer role only
+    const regOk = await fetch(`${srv.baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'newuser',
+        email: 'newuser@example.com',
+        full_name: 'New User',
+        password: 'NewUser!2026Strong',
+        role_id: 1,
+        role_name: 'Administrator',
+      }),
+    });
+    assert.equal(regOk.status, 201);
+    const regBody = (await regOk.json()) as { token: string; user: { username: string; role_name: string } };
+    assert.equal(regBody.user.username, 'newuser');
+    assert.equal(regBody.user.role_name, 'Viewer');
+
+    // Duplicate registration rejected
+    const dupRes = await fetch(`${srv.baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'newuser',
+        email: 'newuser@example.com',
+        password: 'AnotherStrong!2026',
+      }),
+    });
+    assert.equal(dupRes.status, 409);
+
+    // Registered user cannot access admin-only user creation endpoint
+    const privCheck = await fetch(`${srv.baseUrl}/api/users`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${regBody.token}`,
+      },
+      body: JSON.stringify({ username: 'x', email: 'x@example.com', password: 'StrongPassword!123', role_id: 1 }),
+    });
+    assert.equal(privCheck.status, 403);
+
+    // Registered user can log in normally
+    const loginRes = await fetch(`${srv.baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'newuser', password: 'NewUser!2026Strong' }),
+    });
+    assert.equal(loginRes.status, 200);
+  } finally {
+    await srv.stop();
+  }
+});
+
+
+
 
 

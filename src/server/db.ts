@@ -1348,12 +1348,12 @@ export function provisionDevDefaultAdmin(): { created: boolean; reason: string }
     return { created: false, reason: 'active_admin_exists' };
   }
 
-  const username = process.env.DEV_DEFAULT_ADMIN_USERNAME?.trim() || 'Admin';
-  const email = process.env.DEV_DEFAULT_ADMIN_EMAIL?.trim() || 'admin@company.com';
-  const password = process.env.DEV_DEFAULT_ADMIN_PASSWORD || 'admin@123';
+  const username = process.env.DEV_DEFAULT_ADMIN_USERNAME?.trim() || '';
+  const email = process.env.DEV_DEFAULT_ADMIN_EMAIL?.trim() || '';
+  const password = process.env.DEV_DEFAULT_ADMIN_PASSWORD || '';
   const fullName = process.env.DEV_DEFAULT_ADMIN_FULL_NAME?.trim() || 'System Administrator';
 
-  if (KNOWN_DEFAULT_PASSWORDS.includes(password.trim().toLowerCase()) || password.length < 8) {
+  if (!username || !email || isKnownDefaultPassword(password) || password.length < 8) {
     return { created: false, reason: 'dev_default_password_invalid' };
   }
 

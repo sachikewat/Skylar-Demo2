@@ -1,7 +1,15 @@
 import crypto from 'crypto';
 import { db, getGatewayZonesMap, isGatewayIgnored } from './db.ts';
+import { countCompletedCycles, learnRemainingTime, learnStageDwell, learnZoneFlow } from './forecastHistory.ts';
 import { realtimeHub } from './realtime.ts';
+import {
+  MARKOV_MODEL_VERSION,
+  recordMarkovTransition,
+  scoreMarkovTransition,
+} from './markov.ts';
 import type { DataMode } from '../types/index.ts';
+
+export type ConfidenceCategory = 'High' | 'Medium' | 'Needs Check';
 
 export interface BleObservationInput {
   beacon_id: string;
@@ -32,15 +40,87 @@ export interface BleObservationInput {
   source?: string;
 }
 
-// Prior Markov transition probabilities for standard workflow: Receiving -> Storage -> Dispatch
-const MARKOV_PRIORS: Record<string, Record<string, number>> = {
-  Receiving: { Receiving: 0.72, Storage: 0.26, Dispatch: 0.015, Other: 0.005 },
-  Storage: { Storage: 0.74, Dispatch: 0.24, Receiving: 0.012, Other: 0.008 },
-  Dispatch: { Dispatch: 0.90, Storage: 0.04, Receiving: 0.01, Other: 0.05 },
-  Other: { Receiving: 0.35, Storage: 0.35, Dispatch: 0.25, Other: 0.05 },
-};
+/**
+ * Normalizes non-negative weights into 3-decimal probabilities that sum strictly to 1.000
+ * via largest-remainder allocation.
+ */
+export function normalizeProbabilitiesExact(rawWeights: Record<string, number>): Record<string, number> {
+  const entries = Object.entries(rawWeights).filter(([, v]) => Number.isFinite(v) && v > 0);
+  const total = entries.reduce((sum, [, v]) => sum + v, 0);
+  if (entries.length === 0 || total <= 0) return {};
 
-function getSetting<T>(key: string, fallback: T): T {
+  const scaled = entries.map(([k, v]) => ({ key: k, scaled: (v / total) * 1000 }));
+  const floors = scaled.map((item) => Math.floor(item.scaled));
+  let remainder = 1000 - floors.reduce((a, b) => a + b, 0);
+
+  const byFrac = scaled
+    .map((item, idx) => ({ idx, frac: item.scaled - floors[idx] }))
+    .sort((a, b) => (b.frac !== a.frac ? b.frac - a.frac : a.idx - b.idx));
+
+  for (let i = 0; i < byFrac.length && remainder > 0; i += 1) {
+    floors[byFrac[i].idx] += 1;
+    remainder -= 1;
+  }
+
+  const out: Record<string, number> = {};
+  scaled.forEach((item, idx) => {
+    out[item.key] = Number((floors[idx] / 1000).toFixed(3));
+  });
+  return out;
+}
+
+export function normalizeSeverity(severity: string): 'Low' | 'Medium' | 'High' {
+  const lower = (severity || '').trim().toLowerCase();
+  if (lower === 'critical' || lower === 'high') return 'High';
+  if (lower === 'medium' || lower === 'warning') return 'Medium';
+  return 'Low';
+}
+
+export function classifyConfidence(params: {
+  confidence: number;
+  signalCount: number;
+  uncertaintyReason: string | null;
+  isSharedGateway: boolean;
+  rssiMarginDb: number | null;
+  offlineGatewaysCount: number;
+  markovReady?: boolean;
+}): { category: ConfidenceCategory; abstentionReason: string | null } {
+  if (params.signalCount === 0 || params.confidence <= 0) {
+    return {
+      category: 'Needs Check',
+      abstentionReason: params.uncertaintyReason || 'No fresh telemetry from mapped online gateway',
+    };
+  }
+  if (params.isSharedGateway) {
+    return {
+      category: 'Needs Check',
+      abstentionReason: params.uncertaintyReason || 'Multi-zone shared gateway coverage cannot disambiguate zone',
+    };
+  }
+  if (params.rssiMarginDb !== null && params.rssiMarginDb < 3.5) {
+    return {
+      category: 'Needs Check',
+      abstentionReason: params.uncertaintyReason || `Ambiguous RSSI separation (${params.rssiMarginDb.toFixed(1)} dB margin)`,
+    };
+  }
+  if (params.confidence < 0.55) {
+    return {
+      category: 'Needs Check',
+      abstentionReason: params.uncertaintyReason || 'Zone confidence below 0.55 reliability floor',
+    };
+  }
+  if (params.confidence >= 0.8 && params.offlineGatewaysCount === 0 && params.markovReady !== false) {
+    return { category: 'High', abstentionReason: null };
+  }
+  return {
+    category: 'Medium',
+    abstentionReason:
+      params.uncertaintyReason ||
+      (params.markovReady === false ? 'More route history is needed' : null),
+  };
+}
+
+export function getSetting<T>(key: string, fallback: T): T {
   const row = db.prepare('SELECT value_json FROM system_settings WHERE key = ?').get(key) as
     | { value_json: string }
     | undefined;
@@ -57,6 +137,8 @@ export function createAlertWithCooldown(params: {
   severity: 'Low' | 'Medium' | 'High' | 'Critical';
   title: string;
   message: string;
+  triggerCondition?: string | null;
+  confidenceCategory?: ConfidenceCategory | null;
   assetId?: string | null;
   gatewayId?: string | null;
   beaconId?: string | null;
@@ -79,19 +161,22 @@ export function createAlertWithCooldown(params: {
     }
   }
 
+  const normalizedSeverity = normalizeSeverity(params.severity);
   const uid = `ALT-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
   const now = new Date().toISOString();
   const res = db
     .prepare(
-      `INSERT INTO alerts (alert_uid, alert_type, severity, title, message, asset_id, gateway_id, beacon_id, zone_id, status, cooldown_key, created_at_utc, data_mode)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?, ?, ?)`
+      `INSERT INTO alerts (alert_uid, alert_type, severity, title, message, trigger_condition, confidence_category, asset_id, gateway_id, beacon_id, zone_id, status, cooldown_key, created_at_utc, data_mode)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?, ?, ?)`
     )
     .run(
       uid,
       params.alertType,
-      params.severity,
+      normalizedSeverity,
       params.title,
       params.message,
+      params.triggerCondition ?? null,
+      params.confidenceCategory ?? null,
       params.assetId ?? null,
       params.gatewayId ?? null,
       params.beaconId ?? null,
@@ -542,9 +627,10 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
   if (input.battery !== undefined && input.battery !== null && input.battery < 20) {
     createAlertWithCooldown({
       alertType: 'Beacon Low Battery',
-      severity: input.battery < 10 ? 'Critical' : 'High',
+      severity: input.battery < 10 ? 'High' : 'Medium',
       title: `Low battery on ${input.beacon_id}`,
       message: `Beacon ${input.beacon_id} reported ${input.battery}% battery remaining. Schedule maintenance replacement.`,
+      triggerCondition: `Battery ${input.battery}% < 20% threshold`,
       beaconId: input.beacon_id,
       cooldownKey: `low_battery:${input.beacon_id}`,
       dataMode,
@@ -624,47 +710,65 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
   let estimatedZoneId: number | null = null;
   let confidence = 0;
   let uncertaintyReason: string | null = null;
-  const zoneProbs: Record<string, number> = {};
+  let zoneProbs: Record<string, number> = {};
+  let isSharedGateway = false;
+  let rssiMarginDb: number | null = null;
 
   if (activeSignals.length > 0) {
-    // Softmax over RSSI with temperature scaling (tau = 6 dB), splitting weight across shared multi-zone gateways
-    const maxRssi = Math.max(...activeSignals.map((s) => s.avg_rssi));
-    const weights = activeSignals.map((s) => Math.exp((s.avg_rssi - maxRssi) / 6));
+    // Softmax over RSSI with temperature scaling (tau = 6 dB) and gentle recency tie-breaker (0.25 dB/s)
+    const effectiveSignals = activeSignals
+      .map((s) => {
+        const latestMs = Date.parse(s.latest_ts) || parsedTs.getTime();
+        const ageSec = Math.max(0, (parsedTs.getTime() - latestMs) / 1000);
+        return {
+          ...s,
+          ageSec,
+          effectiveRssi: s.avg_rssi - ageSec * 0.25,
+        };
+      })
+      .sort((a, b) => b.effectiveRssi - a.effectiveRssi);
+
+    const maxRssi = Math.max(...effectiveSignals.map((s) => s.effectiveRssi));
+    const weights = effectiveSignals.map((s) => Math.exp((s.effectiveRssi - maxRssi) / 6));
     const sumW = weights.reduce((a, b) => a + b, 0);
 
-    const zoneProbById = new Map<number, { zone_name: string; prob: number }>();
-    activeSignals.forEach((s, idx) => {
+    const rawZoneWeights: Record<string, number> = {};
+    const zoneIdByName = new Map<string, number>();
+
+    effectiveSignals.forEach((s, idx) => {
       const gwWeight = weights[idx] / sumW;
       const perZoneProb = gwWeight / s.zones.length;
       for (const z of s.zones) {
-        const cur = zoneProbById.get(z.zone_id) || { zone_name: z.zone_name, prob: 0 };
-        cur.prob += perZoneProb;
-        zoneProbById.set(z.zone_id, cur);
+        rawZoneWeights[z.zone_name] = (rawZoneWeights[z.zone_name] || 0) + perZoneProb;
+        zoneIdByName.set(z.zone_name, z.zone_id);
       }
     });
 
-    let bestZoneId: number | null = null;
+    // Guarantee zone probabilities sum strictly to 1.000
+    zoneProbs = normalizeProbabilitiesExact(rawZoneWeights);
+
+    let bestZoneName: string | null = null;
     let bestProb = 0;
-    for (const [zId, info] of zoneProbById.entries()) {
-      const rounded = Number(info.prob.toFixed(3));
-      zoneProbs[info.zone_name] = rounded;
-      if (info.prob > bestProb) {
-        bestProb = info.prob;
-        bestZoneId = zId;
+    for (const [zName, p] of Object.entries(zoneProbs)) {
+      if (p > bestProb) {
+        bestProb = p;
+        bestZoneName = zName;
       }
     }
 
-    estimatedZoneId = bestZoneId;
-    confidence = Number(bestProb.toFixed(2));
+    estimatedZoneId = bestZoneName ? (zoneIdByName.get(bestZoneName) ?? null) : null;
+    confidence = Number(bestProb.toFixed(3));
 
     // Check shared single-gateway ambiguity or overlapping RSSI signals within 3.5 dB
     const sorted = [...activeSignals].sort((a, b) => b.avg_rssi - a.avg_rssi);
+    rssiMarginDb = sorted.length >= 2 ? sorted[0].avg_rssi - sorted[1].avg_rssi : null;
     if (activeSignals.length === 1 && activeSignals[0].zones.length > 1) {
+      isSharedGateway = true;
       const n = activeSignals[0].zones.length;
-      confidence = Math.min(confidence, Number((1 / n).toFixed(2)));
+      confidence = Math.min(confidence, Number((1 / n).toFixed(3)));
       uncertaintyReason = `Shared gateway (${activeSignals[0].gateway_id}) is mapped across ${n} zones (${activeSignals[0].zones.map((z) => z.zone_name).join(', ')}) — cannot isolate one sub-zone without per-zone gateways`;
-    } else if (sorted.length >= 2 && sorted[0].avg_rssi - sorted[1].avg_rssi < 3.5) {
-      confidence = Math.min(confidence, 0.58);
+    } else if (rssiMarginDb !== null && rssiMarginDb < 3.5) {
+      confidence = Math.min(confidence, 0.54);
       const z0 = sorted[0].zones.map((z) => z.zone_name).join('/');
       const z1 = sorted[1].zones.map((z) => z.zone_name).join('/');
       uncertaintyReason = `Overlapping RSSI signals (${z0}: ${sorted[0].avg_rssi.toFixed(0)} dBm vs ${z1}: ${sorted[1].avg_rssi.toFixed(0)} dBm)`;
@@ -752,12 +856,29 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
       `INSERT INTO movement_history (asset_id, from_zone_id, to_zone_id, transition_ts_utc, dwell_in_prev_sec, confidence, is_expected, data_mode)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(asset.asset_id, prevZoneId, currentZoneId, tsUtc, prevDwell, confidence, isExpected, dataMode);
+
+    if (prevZone && nowZone) {
+      recordMarkovTransition(dataMode, prevZone.zone_type || prevZone.name, nowZone.zone_type || nowZone.name, tsUtc);
+    }
   }
+
+  const preScoreMarkov = nowZone
+    ? scoreMarkovTransition(dataMode, prevZone?.zone_type || prevZone?.name, nowZone.zone_type || nowZone.name)
+    : null;
+  const confMeta = classifyConfidence({
+    confidence,
+    signalCount: activeSignals.length,
+    uncertaintyReason,
+    isSharedGateway,
+    rssiMarginDb,
+    offlineGatewaysCount,
+    markovReady: preScoreMarkov?.ready,
+  });
 
   // Upsert asset_zone_states
   db.prepare(
-    `INSERT INTO asset_zone_states (asset_id, current_zone_id, previous_zone_id, entered_at_utc, dwell_sec, zone_probabilities_json, confidence, uncertainty_reason, updated_at_utc, data_mode)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO asset_zone_states (asset_id, current_zone_id, previous_zone_id, entered_at_utc, dwell_sec, zone_probabilities_json, confidence, confidence_category, uncertainty_reason, location_uncertainty, updated_at_utc, data_mode)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(asset_id, data_mode) DO UPDATE SET
        current_zone_id = excluded.current_zone_id,
        previous_zone_id = excluded.previous_zone_id,
@@ -765,7 +886,9 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
        dwell_sec = excluded.dwell_sec,
        zone_probabilities_json = excluded.zone_probabilities_json,
        confidence = excluded.confidence,
+       confidence_category = excluded.confidence_category,
        uncertainty_reason = excluded.uncertainty_reason,
+       location_uncertainty = excluded.location_uncertainty,
        updated_at_utc = excluded.updated_at_utc`
   ).run(
     asset.asset_id,
@@ -775,7 +898,9 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
     dwellSec,
     JSON.stringify(zoneProbs),
     confidence,
+    confMeta.category,
     uncertaintyReason,
+    confMeta.abstentionReason,
     receivedAtUtc,
     dataMode
   );
@@ -833,18 +958,31 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
   if (aiEnabled && nowZone && assetObsCount >= 2) {
     let detectedType: string | null = null;
     let detectedCategory = 'Route Sequence';
-    let markovScore = 10;
+    let markovScore = 0;
     let rulesScore = 0;
     let explanation = '';
+    let triggerCondition = '';
     let recommendedAction = 'Monitor asset telemetry.';
     let expectedZoneId: number | null = currentZoneId;
+    let markovUsed = false;
+    let markovAbstention: string | null = null;
 
     if (isZoneChanged && prevZone) {
-      const fromKey = MARKOV_PRIORS[prevZone.name] ? prevZone.name : 'Other';
-      const toKey = MARKOV_PRIORS[fromKey][nowZone.name] !== undefined ? nowZone.name : 'Other';
-      const pTransition = MARKOV_PRIORS[fromKey][toKey] ?? 0.01;
-      // Surprisal scaled to 0-100 uncalibrated index
-      markovScore = Math.min(98, Math.round((-Math.log2(pTransition) / 7) * 100));
+      const markovEval = scoreMarkovTransition(
+        dataMode,
+        prevZone.zone_type || prevZone.name,
+        nowZone.zone_type || nowZone.name
+      );
+      markovAbstention = markovEval.abstention_reason;
+
+      const markovDetailText = markovEval.ready
+        ? 'based on recorded route history'
+        : 'based on the configured workflow';
+
+      if (markovEval.ready && markovEval.markov_score !== null) {
+        markovScore = markovEval.markov_score;
+        markovUsed = true;
+      }
 
       const prevIdx = expectedSeq.indexOf(prevZone.name);
       const currIdx = expectedSeq.indexOf(nowZone.name);
@@ -853,7 +991,8 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
         detectedType = 'Unexpected Return';
         detectedCategory = 'Sequence Regression';
         rulesScore = 90;
-        explanation = `Asset returned backward from ${prevZone.name} to ${nowZone.name} (Markov transition prior p=${pTransition.toFixed(3)}).`;
+        triggerCondition = `Backward workflow transition from ${prevZone.name} to ${nowZone.name}`;
+        explanation = `Asset returned backward from ${prevZone.name} to ${nowZone.name} (${markovDetailText}).`;
         recommendedAction = 'Verify whether cart was rejected at inspection or diverted manually.';
         const nextExpName = expectedSeq[Math.min(prevIdx + 1, expectedSeq.length - 1)];
         const expRow = db.prepare('SELECT id FROM zones WHERE name = ? AND data_mode = ?').get(nextExpName, dataMode) as { id: number } | undefined;
@@ -862,7 +1001,8 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
         detectedType = 'Out-of-Sequence Dispatch';
         detectedCategory = 'Skipped Stage';
         rulesScore = 88;
-        explanation = `Asset moved directly from ${prevZone.name} to ${nowZone.name}, skipping intermediate stage(s) in ${expectedSeq.join(' → ')}.`;
+        triggerCondition = `Skipped workflow stage ${prevZone.name} -> ${nowZone.name} (expected ${expectedSeq[prevIdx + 1]})`;
+        explanation = `Asset moved directly from ${prevZone.name} to ${nowZone.name}, skipping intermediate stage(s) in ${expectedSeq.join(' → ')} (${markovDetailText}).`;
         recommendedAction = 'Hold dispatch release and verify inventory scan completion.';
         const nextExpName = expectedSeq[prevIdx + 1];
         const expRow = db.prepare('SELECT id FROM zones WHERE name = ? AND data_mode = ?').get(nextExpName, dataMode) as { id: number } | undefined;
@@ -871,41 +1011,51 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
         detectedType = 'Route Deviation';
         detectedCategory = 'Unexpected Detour';
         rulesScore = 85;
-        explanation = `Asset entered non-standard zone ${nowZone.name} outside configured workflow (${expectedSeq.join(' → ')}).`;
+        triggerCondition = `Zone "${nowZone.name}" outside configured sequence [${expectedSeq.join(', ')}]`;
+        explanation = `Asset entered non-standard zone ${nowZone.name} outside configured workflow (${expectedSeq.join(' → ')}; ${markovDetailText}).`;
         recommendedAction = 'Inspect detour cause and redirect asset to Storage or Dispatch.';
       } else if (actualRoute.filter((z) => z === nowZone.name).length > 1) {
         detectedType = 'Repeated Zone Visit';
         detectedCategory = 'Looping';
         rulesScore = 76;
-        explanation = `Asset visited ${nowZone.name} multiple times in current cycle (${actualRoute.join(' → ')}).`;
+        triggerCondition = `Duplicate visit to ${nowZone.name} within active cycle`;
+        explanation = `Asset visited ${nowZone.name} multiple times in current cycle (${actualRoute.join(' → ')}; ${markovDetailText}).`;
         recommendedAction = 'Confirm staging handoff and clear duplicate cart loop.';
+      } else if (markovEval.ready && markovScore >= anomalyThreshold) {
+        detectedType = 'Rare Markov Transition';
+        detectedCategory = 'Statistical Route Anomaly';
+        rulesScore = 35;
+        triggerCondition = `This transition is unusual in recorded route history`;
+        explanation = `Observed transition ${prevZone.name} -> ${nowZone.name} has low empirical frequency (${markovDetailText}).`;
+        recommendedAction = 'Review whether workflow routing changed intentionally or asset was misrouted.';
       }
     } else if (dwellSec > nowZone.max_dwell_sec && nowZone.name !== 'Dispatch') {
       detectedType = 'Extended Dwell';
       detectedCategory = 'Dwell Overrun';
-      markovScore = 58;
       rulesScore = Math.min(95, Math.round(65 + ((dwellSec - nowZone.max_dwell_sec) / nowZone.max_dwell_sec) * 30));
+      triggerCondition = `Dwell ${dwellSec}s > max_dwell_sec ${nowZone.max_dwell_sec}s in ${nowZone.name}`;
       explanation = `Asset has dwelled ${dwellSec}s in ${nowZone.name}, exceeding configured max dwell of ${nowZone.max_dwell_sec}s.`;
       recommendedAction = 'Check aisle congestion or assign operator to expedite transfer.';
     } else if (imuIrregular) {
       detectedType = 'Irregular Movement';
       detectedCategory = 'Sensor Telemetry';
-      markovScore = 45;
       rulesScore = 78;
+      triggerCondition = `Dynamic accelerometer magnitude delta > 4.2 m/s² on ${input.beacon_id}`;
       explanation = `High dynamic accelerometer variance detected on ${input.beacon_id} (${dataMode === 'DEMO' ? 'Simulated IMU' : 'Measured IMU'}).`;
       recommendedAction = 'Inspect cart handling and confirm beacon mounting stability.';
     }
 
     if (detectedType) {
-      const compositeScore = Math.round(0.55 * markovScore + 0.45 * rulesScore);
+      const compositeScore = markovUsed
+        ? Math.round(0.55 * markovScore + 0.45 * rulesScore)
+        : Math.round(rulesScore);
       assetAnomalyScore = Math.max(assetAnomalyScore, compositeScore);
 
       if (compositeScore >= anomalyThreshold) {
-        const severity: 'Low' | 'Medium' | 'High' | 'Critical' =
-          compositeScore >= 88 ? 'Critical' : compositeScore >= 75 ? 'High' : 'Medium';
-        assetAnomalyStatus = severity === 'Critical' ? 'Critical' : 'Anomaly';
+        const severity: 'Low' | 'Medium' | 'High' =
+          compositeScore >= 75 ? 'High' : compositeScore >= 45 ? 'Medium' : 'Low';
+        assetAnomalyStatus = severity === 'High' ? 'Anomaly' : 'Warning';
 
-        // Deduplicate open anomalies of same type for same asset within 45s
         const recentAnomCutoff = new Date(Date.now() - 45_000).toISOString();
         const existingAnom = db
           .prepare(
@@ -915,10 +1065,12 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
 
         if (!existingAnom) {
           const anomUid = `ANM-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+          const combinedUncertainty = [confMeta.abstentionReason, markovAbstention].filter(Boolean).join(' | ') || null;
+          const modelLabel = markovUsed ? `${MARKOV_MODEL_VERSION} + rules-v1.0` : 'rules-v1.0 (markov-learning)';
           const res = db
             .prepare(
-              `INSERT INTO anomalies (anomaly_uid, asset_id, anomaly_type, category, detection_ts_utc, current_zone_id, expected_zone_id, expected_route_json, actual_route_json, anomaly_score, markov_score, rules_score, severity, status, model_version, explanation, supporting_obs_json, uncertainty_note, recommended_action, data_mode)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Open', 'markov-seq-v1.2 + rules-v1.0', ?, ?, ?, ?, ?)`
+              `INSERT INTO anomalies (anomaly_uid, asset_id, anomaly_type, category, detection_ts_utc, current_zone_id, expected_zone_id, expected_route_json, actual_route_json, anomaly_score, markov_score, rules_score, severity, status, model_version, explanation, trigger_condition, confidence_score, confidence_category, abstention_reason, supporting_obs_json, uncertainty_note, recommended_action, data_mode)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
             )
             .run(
               anomUid,
@@ -934,9 +1086,14 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
               markovScore,
               rulesScore,
               severity,
+              modelLabel,
               explanation,
+              triggerCondition,
+              confidence,
+              confMeta.category,
+              combinedUncertainty,
               JSON.stringify([{ beacon_id: input.beacon_id, gateway_id: input.gateway_id, rssi_dbm: input.rssi_dbm, ts_utc: tsUtc }]),
-              uncertaintyReason,
+              combinedUncertainty,
               recommendedAction,
               dataMode
             );
@@ -948,6 +1105,8 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
             severity,
             title: `${detectedType}: ${asset.asset_id}`,
             message: explanation,
+            triggerCondition,
+            confidenceCategory: confMeta.category,
             assetId: asset.asset_id,
             beaconId: input.beacon_id,
             gatewayId: input.gateway_id,
@@ -965,153 +1124,50 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
   }
 
   // 8. AI Function 2 (P0): Dwell Time & Dispatch ETA Prediction
-  const etaEnabled = getSetting<boolean>('ai.etaPredictionEnabled', true);
+  const etaModelRow = db
+    .prepare("SELECT status, is_active FROM model_versions WHERE version = 'eta-baseline-v1.1'")
+    .get() as { status: string; is_active: number } | undefined;
+  const etaEnabled =
+    getSetting<boolean>('ai.etaPredictionEnabled', true) &&
+    (etaModelRow ? (Boolean(etaModelRow.is_active) && etaModelRow.status !== 'Archived') : true);
   let workflowStatus: string = nowZone ? `In ${nowZone.name}` : 'Idle';
 
-  if (etaEnabled && (!nowZone || assetObsCount < 2)) {
-    const insuffReason = !nowZone
-      ? 'Data Insufficient: Tag observed via unmapped gateway; assign gateway to a warehouse zone before predicting ETA.'
-      : `Data Insufficient: Need at least 2 mapped-zone observations (${assetObsCount}/2) to compute ETA.`;
-    db.prepare(
-      `INSERT INTO eta_predictions (asset_id, current_zone_id, predicted_dispatch_sec, interval_low_sec, interval_high_sec, estimated_arrival_utc, delay_risk, sla_status, reason, model_version, is_baseline_estimate, is_data_insufficient, feature_snapshot_json, updated_at_utc, data_mode)
-       VALUES (?, ?, -1, 0, 0, ?, 'Data Insufficient', 'Data Insufficient', ?, 'eta-baseline-v1.1', 1, 1, ?, ?, ?)
-       ON CONFLICT(asset_id, data_mode) DO UPDATE SET
-         current_zone_id = excluded.current_zone_id,
-         predicted_dispatch_sec = excluded.predicted_dispatch_sec,
-         interval_low_sec = excluded.interval_low_sec,
-         interval_high_sec = excluded.interval_high_sec,
-         estimated_arrival_utc = excluded.estimated_arrival_utc,
-         delay_risk = excluded.delay_risk,
-         sla_status = excluded.sla_status,
-         reason = excluded.reason,
-         is_data_insufficient = 1,
-         feature_snapshot_json = excluded.feature_snapshot_json,
-         updated_at_utc = excluded.updated_at_utc`
-    ).run(
-      asset.asset_id,
+  if (etaEnabled) {
+    const etaResult = computeAndStoreEtaForAsset({
+      assetId: asset.asset_id,
+      nowZone: nowZone || null,
       currentZoneId,
+      assetObsCount,
+      dwellSec,
+      workflow: workflow || null,
+      expectedSeq,
+      hasRecentMoves: recentMoves.length > 0,
+      uncertaintyReason,
+      confCategory: confMeta.category,
+      parsedTsMs: parsedTs.getTime(),
       receivedAtUtc,
-      insuffReason,
-      JSON.stringify({ dwellSec, assetObsCount, mappedZone: Boolean(nowZone) }),
-      receivedAtUtc,
-      dataMode
-    );
-  } else if (etaEnabled && nowZone) {
-    const slaSec = workflow?.sla_threshold_sec ?? 720;
-    const expectedDwellMap: Record<string, number> = workflow
-      ? JSON.parse(workflow.expected_dwell_json)
-      : { Receiving: 180, Storage: 300, Dispatch: 120 };
+      dataMode,
+    });
 
-    const completedCyclesCount = (
-      db
-        .prepare("SELECT COUNT(*) as c FROM movement_history WHERE data_mode = ? AND is_expected = 1")
-        .get(dataMode) as { c: number }
-    ).c;
-    const isBaselineEstimate = completedCyclesCount < 20 ? 1 : 0;
-
-    // Queue factor in current zone
-    const zoneOccupancy = (
-      db
-        .prepare('SELECT COUNT(*) as c FROM assets WHERE current_zone_id = ? AND data_mode = ?')
-        .get(currentZoneId, dataMode) as { c: number }
-    ).c;
-    const queueMultiplier = zoneOccupancy > 2 ? 1 + (zoneOccupancy - 2) * 0.14 : 1.0;
-
-    const currentIdx = expectedSeq.indexOf(nowZone.name);
-    let remainingSec = 0;
-    let reason = '';
-
-    if (nowZone.name === 'Dispatch') {
-      remainingSec = 0;
-      reason = 'Asset has reached Dispatch destination zone.';
-    } else {
-      const expectedCurrDwell = (expectedDwellMap[nowZone.name] ?? nowZone.expected_dwell_sec) * queueMultiplier;
-      const remainingInCurrent = Math.max(25, Math.round(expectedCurrDwell - dwellSec));
-      let downstreamSec = 0;
-      const startIdx = currentIdx >= 0 ? currentIdx + 1 : 1;
-      for (let i = startIdx; i < expectedSeq.length - 1; i++) {
-        downstreamSec += expectedDwellMap[expectedSeq[i]] ?? 240;
-      }
-      remainingSec = remainingInCurrent + downstreamSec;
-
-      if (dwellSec > nowZone.max_dwell_sec) {
-        reason = `Longer-than-usual ${nowZone.name} dwell (${dwellSec}s vs ${nowZone.max_dwell_sec}s max).`;
-      } else if (zoneOccupancy >= 3) {
-        reason = `Zone queue load (${zoneOccupancy} assets in ${nowZone.name}) extending estimated turnaround.`;
-      } else {
-        reason = `Nominal progression in ${nowZone.name}; ${dwellSec}s elapsed.`;
-      }
-    }
-
-    const totalElapsed = recentMoves.length > 0 ? dwellSec + (currentIdx > 0 ? 180 : 0) : dwellSec;
-    const predictedTotal = totalElapsed + remainingSec;
-    const delayRisk: 'Low' | 'Medium' | 'High' =
-      remainingSec === 0
-        ? 'Low'
-        : dwellSec > nowZone.max_dwell_sec || predictedTotal > slaSec
-        ? 'High'
-        : predictedTotal > slaSec * 0.85 || zoneOccupancy >= 3
-        ? 'Medium'
-        : 'Low';
-
-    const slaStatus: 'On Track' | 'At Risk' | 'Breached' =
-      predictedTotal > slaSec * 1.15
-        ? 'Breached'
-        : delayRisk === 'High' || delayRisk === 'Medium'
-        ? 'At Risk'
-        : 'On Track';
-
-    if (delayRisk === 'High' && assetAnomalyStatus === 'Normal') {
+    if (etaResult.delayRisk === 'High' && assetAnomalyStatus === 'Normal') {
       workflowStatus = 'Delayed';
       createAlertWithCooldown({
         alertType: 'Potential Dispatch Delay',
-        severity: slaStatus === 'Breached' ? 'Critical' : 'High',
+        severity: 'High',
         title: `Dispatch delay risk: ${asset.asset_id}`,
-        message: `${asset.asset_id} in ${nowZone.name} has ${slaStatus} SLA status. ${reason}`,
+        message: `${asset.asset_id} in ${nowZone?.name || 'Zone'} has ${etaResult.slaStatus} SLA status. ${etaResult.reason}`,
+        triggerCondition: `DelayRisk=${etaResult.delayRisk}, SLA=${etaResult.slaStatus} (predicted=${etaResult.predictedTotal}s vs sla=${etaResult.slaSec}s)`,
+        confidenceCategory: confMeta.category,
         assetId: asset.asset_id,
         zoneId: currentZoneId,
         cooldownKey: `delay:${asset.asset_id}`,
         dataMode,
       });
-    } else if (assetAnomalyStatus === 'Anomaly' || assetAnomalyStatus === 'Critical') {
+    } else if (assetAnomalyStatus === 'Anomaly') {
       workflowStatus = 'Anomaly';
     }
-
-    const intervalLow = Math.max(0, Math.round(remainingSec * 0.78));
-    const intervalHigh = Math.round(remainingSec * 1.32 + (uncertaintyReason ? 60 : 0));
-    const estArrival = new Date(parsedTs.getTime() + remainingSec * 1000).toISOString();
-
-    db.prepare(
-      `INSERT INTO eta_predictions (asset_id, current_zone_id, predicted_dispatch_sec, interval_low_sec, interval_high_sec, estimated_arrival_utc, delay_risk, sla_status, reason, model_version, is_baseline_estimate, is_data_insufficient, feature_snapshot_json, updated_at_utc, data_mode)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'eta-baseline-v1.1', ?, 0, ?, ?, ?)
-       ON CONFLICT(asset_id, data_mode) DO UPDATE SET
-         current_zone_id = excluded.current_zone_id,
-         predicted_dispatch_sec = excluded.predicted_dispatch_sec,
-         interval_low_sec = excluded.interval_low_sec,
-         interval_high_sec = excluded.interval_high_sec,
-         estimated_arrival_utc = excluded.estimated_arrival_utc,
-         delay_risk = excluded.delay_risk,
-         sla_status = excluded.sla_status,
-         reason = excluded.reason,
-         is_baseline_estimate = excluded.is_baseline_estimate,
-         is_data_insufficient = 0,
-         feature_snapshot_json = excluded.feature_snapshot_json,
-         updated_at_utc = excluded.updated_at_utc`
-    ).run(
-      asset.asset_id,
-      currentZoneId,
-      remainingSec,
-      intervalLow,
-      intervalHigh,
-      estArrival,
-      delayRisk,
-      slaStatus,
-      reason,
-      isBaselineEstimate,
-      JSON.stringify({ dwellSec, zoneOccupancy, queueMultiplier, completedCyclesCount }),
-      receivedAtUtc,
-      dataMode
-    );
+  } else if (assetAnomalyStatus === 'Anomaly') {
+    workflowStatus = 'Anomaly';
   }
 
   // 9. Update Asset Master Row
@@ -1122,7 +1178,9 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
        workflow_status = ?,
        battery_level = COALESCE(?, battery_level),
        zone_confidence = ?,
+       confidence_category = ?,
        uncertainty_reason = ?,
+       location_uncertainty = ?,
        zone_entered_at_utc = ?,
        last_seen_utc = ?,
        last_rssi = ?,
@@ -1136,7 +1194,9 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
     workflowStatus,
     input.battery ?? null,
     confidence,
+    confMeta.category,
     uncertaintyReason,
+    confMeta.abstentionReason,
     zoneEnteredAt,
     tsUtc,
     input.rssi_dbm,
@@ -1180,17 +1240,316 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
   };
 }
 
+interface EtaComputationParams {
+  assetId: string;
+  nowZone: { id: number; name: string; expected_dwell_sec: number; max_dwell_sec: number } | null;
+  currentZoneId: number | null;
+  assetObsCount: number;
+  dwellSec: number;
+  workflow: { id: number; expected_sequence_json: string; expected_dwell_json: string; sla_threshold_sec: number } | null;
+  expectedSeq: string[];
+  hasRecentMoves: boolean;
+  uncertaintyReason: string | null;
+  confCategory: ConfidenceCategory;
+  parsedTsMs: number;
+  receivedAtUtc: string;
+  dataMode: DataMode;
+}
+
+function computeAndStoreEtaForAsset(params: EtaComputationParams): {
+  delayRisk: 'Low' | 'Medium' | 'High' | 'Data Insufficient';
+  slaStatus: 'On Track' | 'At Risk' | 'Breached' | 'Data Insufficient';
+  reason: string;
+  predictedTotal: number;
+  slaSec: number;
+} {
+  const {
+    assetId,
+    nowZone,
+    currentZoneId,
+    assetObsCount,
+    dwellSec,
+    workflow,
+    expectedSeq,
+    hasRecentMoves,
+    uncertaintyReason,
+    parsedTsMs,
+    receivedAtUtc,
+    dataMode,
+  } = params;
+
+  if (!nowZone || assetObsCount < 2) {
+    const insuffReason = !nowZone
+      ? 'Data Insufficient: Tag observed via unmapped gateway; assign gateway to a warehouse zone before predicting ETA.'
+      : `Data Insufficient: Need at least 2 mapped-zone observations (${assetObsCount}/2) to compute ETA.`;
+    db.prepare(
+      `INSERT INTO eta_predictions (asset_id, current_zone_id, predicted_dispatch_sec, interval_low_sec, interval_high_sec, estimated_arrival_utc, delay_risk, sla_status, reason, model_version, is_baseline_estimate, is_data_insufficient, feature_snapshot_json, updated_at_utc, data_mode)
+       VALUES (?, ?, -1, 0, 0, ?, 'Data Insufficient', 'Data Insufficient', ?, 'eta-baseline-v1.1', 1, 1, ?, ?, ?)
+       ON CONFLICT(asset_id, data_mode) DO UPDATE SET
+         current_zone_id = excluded.current_zone_id,
+         predicted_dispatch_sec = excluded.predicted_dispatch_sec,
+         interval_low_sec = excluded.interval_low_sec,
+         interval_high_sec = excluded.interval_high_sec,
+         estimated_arrival_utc = excluded.estimated_arrival_utc,
+         delay_risk = excluded.delay_risk,
+         sla_status = excluded.sla_status,
+         reason = excluded.reason,
+         is_data_insufficient = 1,
+         feature_snapshot_json = excluded.feature_snapshot_json,
+         updated_at_utc = excluded.updated_at_utc`
+    ).run(
+      assetId,
+      currentZoneId,
+      receivedAtUtc,
+      insuffReason,
+      JSON.stringify({ dwellSec, assetObsCount, mappedZone: Boolean(nowZone) }),
+      receivedAtUtc,
+      dataMode
+    );
+    return {
+      delayRisk: 'Data Insufficient',
+      slaStatus: 'Data Insufficient',
+      reason: insuffReason,
+      predictedTotal: 0,
+      slaSec: workflow?.sla_threshold_sec ?? 720,
+    };
+  }
+
+  const slaSec = workflow?.sla_threshold_sec ?? 720;
+  const expectedDwellMap: Record<string, number> = workflow
+    ? JSON.parse(workflow.expected_dwell_json)
+    : { Receiving: 180, Storage: 300, Dispatch: 120 };
+
+  const minCompletedCycles = Math.max(1, Math.round(getSetting<number>('ai.etaMinCompletedCycles', 20)));
+  const queueLoadThreshold = Math.max(1, Math.round(getSetting<number>('ai.etaQueueLoadThreshold', 2)));
+  const queuePenaltyPerAsset = Math.max(0, Math.min(1, getSetting<number>('ai.etaQueuePenaltyPerAsset', 0.14)));
+  const uncertaintyFactor = Math.max(0.05, Math.min(0.95, getSetting<number>('ai.etaUncertaintyFactor', 0.25)));
+  const slaWarningRatio = Math.max(0.5, Math.min(1, getSetting<number>('ai.etaSlaWarningRatio', 0.85)));
+
+  const history = learnRemainingTime(dataMode, workflow?.id ?? null, nowZone.name, dwellSec, minCompletedCycles, parsedTsMs);
+  const isBaselineEstimate = history.seconds === null ? 1 : 0;
+
+  const zoneOccupancy = (
+    db
+      .prepare('SELECT COUNT(*) as c FROM assets WHERE current_zone_id = ? AND data_mode = ?')
+      .get(currentZoneId, dataMode) as { c: number }
+  ).c;
+  const queueMultiplier =
+    zoneOccupancy > queueLoadThreshold
+      ? 1 + (zoneOccupancy - queueLoadThreshold) * queuePenaltyPerAsset
+      : 1.0;
+
+  const currentIdx = expectedSeq.indexOf(nowZone.name);
+  let stageSampleCount = 0;
+  let remainingSec = 0;
+  let reason = '';
+
+  if (nowZone.name === 'Dispatch') {
+    remainingSec = 0;
+    reason = 'Asset has reached Dispatch destination zone.';
+  } else {
+    const expectedCurrDwell = (expectedDwellMap[nowZone.name] ?? nowZone.expected_dwell_sec) * queueMultiplier;
+    const remainingInCurrent = Math.max(25, Math.round(expectedCurrDwell - dwellSec));
+    const stage = history.seconds === null && currentIdx >= 0 && expectedSeq[currentIdx + 1]
+      ? learnStageDwell(dataMode, workflow?.id ?? null, nowZone.name, expectedSeq[currentIdx + 1], dwellSec, minCompletedCycles, parsedTsMs)
+      : null;
+    stageSampleCount = stage?.seconds != null ? stage.sampleCount : 0;
+    const calibratedCurrent = stage?.seconds != null
+      ? Math.max(1, Math.round(stage.seconds * queueMultiplier)) : remainingInCurrent;
+    let downstreamSec = 0;
+    const startIdx = currentIdx >= 0 ? currentIdx + 1 : 1;
+    for (let i = startIdx; i < expectedSeq.length - 1; i++) {
+      const laterStage = history.seconds === null
+        ? learnStageDwell(dataMode, workflow?.id ?? null, expectedSeq[i], expectedSeq[i + 1], 0, minCompletedCycles, parsedTsMs)
+        : null;
+      stageSampleCount = Math.max(stageSampleCount, laterStage?.seconds != null ? laterStage.sampleCount : 0);
+      downstreamSec += laterStage?.seconds ?? expectedDwellMap[expectedSeq[i]] ?? 240;
+    }
+    remainingSec = history.seconds === null
+      ? Math.round(calibratedCurrent + downstreamSec)
+      : Math.max(1, Math.round(history.seconds * queueMultiplier));
+
+    if (dwellSec > nowZone.max_dwell_sec) {
+      reason = `Longer-than-usual ${nowZone.name} dwell (${dwellSec}s vs ${nowZone.max_dwell_sec}s max).`;
+    } else if (zoneOccupancy > queueLoadThreshold) {
+      reason = `Zone queue load (${zoneOccupancy} assets in ${nowZone.name}) extending estimated turnaround.`;
+    } else {
+      reason = `Nominal progression in ${nowZone.name}; ${dwellSec}s elapsed.`;
+    }
+  }
+
+  const totalElapsed = hasRecentMoves ? dwellSec + (currentIdx > 0 ? 180 : 0) : dwellSec;
+  const predictedTotal = totalElapsed + remainingSec;
+  const delayRisk: 'Low' | 'Medium' | 'High' =
+    remainingSec === 0
+      ? 'Low'
+      : dwellSec > nowZone.max_dwell_sec || predictedTotal > slaSec
+      ? 'High'
+      : predictedTotal > slaSec * slaWarningRatio || zoneOccupancy > queueLoadThreshold
+      ? 'Medium'
+      : 'Low';
+
+  const slaStatus: 'On Track' | 'At Risk' | 'Breached' =
+    predictedTotal > slaSec * 1.15
+      ? 'Breached'
+      : delayRisk === 'High' || delayRisk === 'Medium'
+      ? 'At Risk'
+      : 'On Track';
+
+  const intervalLow = Math.max(0, Math.round(remainingSec * Math.max(0.1, 1 - uncertaintyFactor)));
+  const intervalHigh = Math.round(remainingSec * (1 + uncertaintyFactor * 1.25) + (uncertaintyReason ? 60 : 0));
+  const estArrival = new Date(parsedTsMs + remainingSec * 1000).toISOString();
+
+  db.prepare(
+    `INSERT INTO eta_predictions (asset_id, current_zone_id, predicted_dispatch_sec, interval_low_sec, interval_high_sec, estimated_arrival_utc, delay_risk, sla_status, reason, model_version, is_baseline_estimate, is_data_insufficient, feature_snapshot_json, updated_at_utc, data_mode)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'eta-baseline-v1.1', ?, 0, ?, ?, ?)
+     ON CONFLICT(asset_id, data_mode) DO UPDATE SET
+       current_zone_id = excluded.current_zone_id,
+       predicted_dispatch_sec = excluded.predicted_dispatch_sec,
+       interval_low_sec = excluded.interval_low_sec,
+       interval_high_sec = excluded.interval_high_sec,
+       estimated_arrival_utc = excluded.estimated_arrival_utc,
+       delay_risk = excluded.delay_risk,
+       sla_status = excluded.sla_status,
+       reason = excluded.reason,
+       is_baseline_estimate = excluded.is_baseline_estimate,
+       is_data_insufficient = 0,
+       feature_snapshot_json = excluded.feature_snapshot_json,
+       updated_at_utc = excluded.updated_at_utc`
+  ).run(
+    assetId,
+    currentZoneId,
+    remainingSec,
+    intervalLow,
+    intervalHigh,
+    estArrival,
+    delayRisk,
+    slaStatus,
+    reason,
+    isBaselineEstimate,
+    JSON.stringify({
+      dwellSec,
+      zoneOccupancy,
+      trainingSampleCount: history.sampleCount,
+      stageSampleCount,
+    }),
+    receivedAtUtc,
+    dataMode
+  );
+
+  return { delayRisk, slaStatus, reason, predictedTotal, slaSec };
+}
+
+export function recomputeAllEtaPredictions(dataMode: DataMode): {
+  updatedCount: number;
+  completedCyclesCount: number;
+  enabled: boolean;
+} {
+  const etaModelRow = db
+    .prepare("SELECT status, is_active FROM model_versions WHERE version = 'eta-baseline-v1.1'")
+    .get() as { status: string; is_active: number } | undefined;
+  const enabled =
+    getSetting<boolean>('ai.etaPredictionEnabled', true) &&
+    (etaModelRow ? (Boolean(etaModelRow.is_active) && etaModelRow.status !== 'Archived') : true);
+  const completedCyclesCount = countCompletedCycles(dataMode);
+
+  if (!enabled) {
+    return { updatedCount: 0, completedCyclesCount, enabled: false };
+  }
+
+  const assets = db
+    .prepare('SELECT * FROM assets WHERE data_mode = ?')
+    .all(dataMode) as Array<{
+    asset_id: string;
+    beacon_id: string | null;
+    workflow_id: number | null;
+    current_zone_id: number | null;
+    zone_entered_at_utc: string | null;
+    uncertainty_reason: string | null;
+    confidence_category: ConfidenceCategory | null;
+  }>;
+
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  let updatedCount = 0;
+
+  for (const asset of assets) {
+    const nowZone = asset.current_zone_id
+      ? (db.prepare('SELECT id, name, expected_dwell_sec, max_dwell_sec FROM zones WHERE id = ?').get(asset.current_zone_id) as
+          | { id: number; name: string; expected_dwell_sec: number; max_dwell_sec: number }
+          | undefined)
+      : undefined;
+    const workflow = asset.workflow_id
+      ? (db.prepare('SELECT id, expected_sequence_json, expected_dwell_json, sla_threshold_sec FROM workflows WHERE id = ?').get(asset.workflow_id) as
+          | { id: number; expected_sequence_json: string; expected_dwell_json: string; sla_threshold_sec: number }
+          | undefined)
+      : undefined;
+    const expectedSeq: string[] = workflow
+      ? JSON.parse(workflow.expected_sequence_json)
+      : ['Receiving', 'Storage', 'Dispatch'];
+
+    const assetObsCount = asset.beacon_id
+      ? (
+          db
+            .prepare('SELECT COUNT(*) as c FROM raw_ble_observations WHERE beacon_id = ? AND data_mode = ? AND is_duplicate = 0')
+            .get(asset.beacon_id, dataMode) as { c: number }
+        ).c
+      : 0;
+    const hasRecentMoves =
+      (
+        db
+          .prepare('SELECT COUNT(*) as c FROM movement_history WHERE asset_id = ? AND data_mode = ?')
+          .get(asset.asset_id, dataMode) as { c: number }
+      ).c > 0;
+    const dwellSec = asset.zone_entered_at_utc
+      ? Math.max(0, Math.round((nowMs - new Date(asset.zone_entered_at_utc).getTime()) / 1000))
+      : 0;
+
+    computeAndStoreEtaForAsset({
+      assetId: asset.asset_id,
+      nowZone: nowZone || null,
+      currentZoneId: asset.current_zone_id,
+      assetObsCount,
+      dwellSec,
+      workflow: workflow || null,
+      expectedSeq,
+      hasRecentMoves,
+      uncertaintyReason: asset.uncertainty_reason || null,
+      confCategory: asset.confidence_category || 'Medium',
+      parsedTsMs: nowMs,
+      receivedAtUtc: nowIso,
+      dataMode,
+    });
+    updatedCount += 1;
+  }
+
+  return { updatedCount, completedCyclesCount, enabled: true };
+}
+
 export function updateCongestionSnapshot(dataMode: DataMode) {
-  const enabled = getSetting<boolean>('ai.congestionForecastEnabled', true);
+  const congModelRow = db
+    .prepare("SELECT status, is_active FROM model_versions WHERE version = 'congestion-queue-v0.9'")
+    .get() as { status: string; is_active: number } | undefined;
+  const enabled =
+    getSetting<boolean>('ai.congestionForecastEnabled', true) &&
+    (congModelRow ? (Boolean(congModelRow.is_active) && congModelRow.status !== 'Archived') : true);
   if (!enabled) return;
+
+  const lookbackMinutes = Math.max(1, Math.min(240, Math.round(getSetting<number>('ai.congestionLookbackMinutes', 15))));
+  const moderateOcc = Math.max(1, Math.round(getSetting<number>('ai.congestionModerateOccupancy', 2)));
+  const highOcc = Math.max(moderateOcc + 1, Math.round(getSetting<number>('ai.congestionHighOccupancy', 3)));
+  const criticalOcc = Math.max(highOcc + 1, Math.round(getSetting<number>('ai.congestionCriticalOccupancy', 4)));
+  const criticalForecast10m = Math.max(criticalOcc, Math.round(getSetting<number>('ai.congestionCriticalForecast10m', 5)));
 
   const zones = db.prepare('SELECT * FROM zones WHERE data_mode = ?').all(dataMode) as Array<{
     id: number;
     name: string;
     expected_dwell_sec: number;
   }>;
-  const now = new Date().toISOString();
-  const fifteenMinAgo = new Date(Date.now() - 15 * 60_000).toISOString();
+  const nowMs = Date.now();
+  const now = new Date(nowMs).toISOString();
+  const windowStartIso = new Date(nowMs - lookbackMinutes * 60_000).toISOString();
+  const rateScale = 60 / lookbackMinutes;
 
   for (const z of zones) {
     const assetsInZone = db
@@ -1212,31 +1571,33 @@ export function updateCongestionSnapshot(dataMode: DataMode) {
 
     const arrivals = (
       db
-        .prepare('SELECT COUNT(*) as c FROM movement_history WHERE to_zone_id = ? AND data_mode = ? AND transition_ts_utc > ?')
-        .get(z.id, dataMode, fifteenMinAgo) as { c: number }
+        .prepare('SELECT COUNT(*) as c FROM movement_history WHERE to_zone_id = ? AND data_mode = ? AND transition_ts_utc > ? AND transition_ts_utc <= ?')
+        .get(z.id, dataMode, windowStartIso, now) as { c: number }
     ).c;
     const departures = (
       db
-        .prepare('SELECT COUNT(*) as c FROM movement_history WHERE from_zone_id = ? AND data_mode = ? AND transition_ts_utc > ?')
-        .get(z.id, dataMode, fifteenMinAgo) as { c: number }
+        .prepare('SELECT COUNT(*) as c FROM movement_history WHERE from_zone_id = ? AND data_mode = ? AND transition_ts_utc > ? AND transition_ts_utc <= ?')
+        .get(z.id, dataMode, windowStartIso, now) as { c: number }
     ).c;
 
-    const arrivalRateHr = Number((arrivals * 4).toFixed(1));
-    const departureRateHr = Number((departures * 4).toFixed(1));
-    const netRatePerMin = (arrivalRateHr - departureRateHr) / 60;
+    const arrivalRateHr = Number((arrivals * rateScale).toFixed(1));
+    const departureRateHr = Number((departures * rateScale).toFixed(1));
+    const history = learnZoneFlow(dataMode, z.id, nowMs, lookbackMinutes);
+    const recentNetRate = arrivalRateHr - departureRateHr;
+    const historicalNetRate = history.arrivalsPerHour - history.departuresPerHour;
+    const netRatePerMin = ((history.days >= 3 || history.windows >= 4) ? (recentNetRate + historicalNetRate) / 2 : recentNetRate) / 60;
     const forecast5m = Math.max(0, Math.round(occupancy + netRatePerMin * 5));
     const forecast10m = Math.max(0, Math.round(occupancy + netRatePerMin * 10));
 
     const risk: 'Low' | 'Moderate' | 'High' | 'Critical' =
-      occupancy >= 4 || forecast10m >= 5
+      occupancy >= criticalOcc || forecast10m >= criticalForecast10m
         ? 'Critical'
-        : occupancy >= 3 || (avgDwell > z.expected_dwell_sec * 1.3 && occupancy >= 2)
+        : occupancy >= highOcc || (avgDwell > z.expected_dwell_sec * 1.3 && occupancy >= moderateOcc)
         ? 'High'
-        : occupancy >= 2
+        : occupancy >= moderateOcc
         ? 'Moderate'
         : 'Low';
 
-    // Replace latest snapshot for this zone or keep rolling history (prune > 200 per zone)
     db.prepare(
       `INSERT INTO congestion_predictions (zone_id, occupancy_count, avg_dwell_sec, arrival_rate_per_hr, departure_rate_per_hr, congestion_risk, forecast_5m_count, forecast_10m_count, contributing_assets_json, is_simulated_forecast, model_version, ts_utc, data_mode)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'congestion-queue-v0.9', ?, ?)`

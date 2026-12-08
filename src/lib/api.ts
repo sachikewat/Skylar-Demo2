@@ -2,8 +2,7 @@ import { jsPDF } from 'jspdf';
 import type { DataMode } from '../types/index.js';
 
 let authToken: string | null = localStorage.getItem('ble_auth_token');
-let currentMode: DataMode = 'LIVE';
-localStorage.setItem('ble_data_mode', 'LIVE');
+let currentMode: DataMode = localStorage.getItem('ble_data_mode') === 'DEMO' ? 'DEMO' : 'LIVE';
 
 export function setApiToken(token: string | null) {
   authToken = token;
@@ -18,13 +17,13 @@ export function getApiToken(): string | null {
   return authToken;
 }
 
-export function setApiMode(_mode: DataMode) {
-  currentMode = 'LIVE';
-  localStorage.setItem('ble_data_mode', 'LIVE');
+export function setApiMode(mode: DataMode) {
+  currentMode = mode === 'DEMO' ? 'DEMO' : 'LIVE';
+  localStorage.setItem('ble_data_mode', currentMode);
 }
 
 export function getApiMode(): DataMode {
-  return 'LIVE';
+  return currentMode;
 }
 
 let unauthorizedHandler: (() => void) | null = null;
@@ -74,7 +73,15 @@ export async function apiFetch<T = unknown>(
       }
 
       const contentType = res.headers.get('content-type') || '';
-      const data = contentType.includes('application/json') ? await res.json() : await res.text();
+      const isJson = contentType.includes('application/json');
+      if (res.ok && url.startsWith('/api') && !isJson) {
+        if (attempt < maxRetries) {
+          await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+          continue;
+        }
+        throw new ApiError('API server returned an unexpected non-JSON response.', res.status || 502, true);
+      }
+      const data = isJson ? await res.json() : await res.text();
       if (!res.ok) {
         if (res.status === 401 && !url.startsWith('/api/auth/')) {
           setApiToken(null);

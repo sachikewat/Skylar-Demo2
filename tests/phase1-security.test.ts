@@ -960,13 +960,38 @@ test('7. Self-service Sign Up (/api/auth/register) validates password rules, blo
     });
     assert.equal(privCheck.status, 403);
 
-    // Registered user can log in normally
-    const loginRes = await fetch(`${srv.baseUrl}/api/auth/login`, {
+    // Registered user can log in normally (24h when rememberMe=false, 30d when rememberMe=true)
+    const loginShortRes = await fetch(`${srv.baseUrl}/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username: 'newuser', password: 'NewUser!2026Strong' }),
+      body: JSON.stringify({ username: 'newuser', password: 'NewUser!2026Strong', rememberMe: false }),
     });
-    assert.equal(loginRes.status, 200);
+    assert.equal(loginShortRes.status, 200);
+    const loginShortBody = (await loginShortRes.json()) as { token: string };
+    const decodedShort = jwt.decode(loginShortBody.token) as { iat: number; exp: number; rememberMe?: boolean };
+    assert.equal(decodedShort.exp - decodedShort.iat, 24 * 60 * 60);
+
+    const loginRememberRes = await fetch(`${srv.baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'newuser', password: 'NewUser!2026Strong', rememberMe: true }),
+    });
+    assert.equal(loginRememberRes.status, 200);
+    const loginRememberBody = (await loginRememberRes.json()) as { token: string };
+    const decodedRemember = jwt.decode(loginRememberBody.token) as { iat: number; exp: number; rememberMe?: boolean };
+    assert.equal(decodedRemember.exp - decodedRemember.iat, 30 * 24 * 60 * 60);
+    assert.equal(decodedRemember.rememberMe, true);
+
+    // Session refresh preserves rememberMe 30d sliding expiry
+    const sessionRes = await fetch(`${srv.baseUrl}/api/auth/session`, {
+      headers: { Authorization: `Bearer ${loginRememberBody.token}` },
+    });
+    assert.equal(sessionRes.status, 200);
+    const sessionBody = (await sessionRes.json()) as { token: string; user: { username: string } };
+    assert.equal(sessionBody.user.username, 'newuser');
+    const decodedSession = jwt.decode(sessionBody.token) as { iat: number; exp: number; rememberMe?: boolean };
+    assert.equal(decodedSession.exp - decodedSession.iat, 30 * 24 * 60 * 60);
+    assert.equal(decodedSession.rememberMe, true);
   } finally {
     await srv.stop();
   }

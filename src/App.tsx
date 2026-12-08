@@ -51,7 +51,7 @@ const RootShell: React.FC = () => {
 
   if (authLoading) {
     return (
-      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-400 flex items-center justify-center text-sm">
+      <div className="min-h-screen bg-[#F5F4FB] text-slate-600 flex items-center justify-center text-sm">
         Verifying operator session...
       </div>
     );

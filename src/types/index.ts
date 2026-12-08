@@ -145,6 +145,7 @@ export interface Asset {
   workflow_status: 'Idle' | 'In Receiving' | 'In Storage' | 'In Dispatch' | 'Completed' | 'Delayed' | 'Anomaly';
   battery_level: number | null;
   zone_confidence: number;
+  confidence_category?: ConfidenceCategory;
   uncertainty_reason?: string | null;
   zone_entered_at_utc: string | null;
   dwell_sec?: number;
@@ -153,7 +154,7 @@ export interface Asset {
   movement_status: 'Stationary' | 'Moving' | 'Irregular' | 'Unknown';
   anomaly_status: 'Normal' | 'Warning' | 'Anomaly' | 'Critical';
   anomaly_score: number;
-  location_uncertainty?: 'Low' | 'Medium' | 'High' | 'Critical';
+  location_uncertainty?: string | null;
   track_anomaly_score?: number;
   route_likelihood?: number;
   is_shared_beacon_allowed: boolean;
@@ -255,6 +256,10 @@ export interface Anomaly {
   status: AnomalyStatus;
   model_version: string;
   explanation: string;
+  trigger_condition?: string | null;
+  confidence_score?: number;
+  confidence_category?: ConfidenceCategory;
+  abstention_reason?: string | null;
   supporting_obs: unknown[];
   uncertainty_note: string | null;
   recommended_action: string;
@@ -265,6 +270,8 @@ export interface Anomaly {
 }
 
 export interface EtaPrediction {
+  training_sample_count?: number;
+  stage_sample_count?: number;
   id: number;
   asset_id: string;
   asset_name?: string;
@@ -288,6 +295,8 @@ export interface EtaPrediction {
 }
 
 export interface CongestionPrediction {
+  historical_days?: number;
+  historical_windows?: number;
   id: number;
   zone_id: number;
   zone_name?: string;
@@ -318,6 +327,8 @@ export interface AlertItem {
   severity: AnomalySeverity;
   title: string;
   message: string;
+  trigger_condition?: string | null;
+  confidence_category?: ConfidenceCategory | null;
   asset_id: string | null;
   gateway_id: string | null;
   beacon_id: string | null;
@@ -697,3 +708,163 @@ export interface DataSufficiencyReport {
   status: 'Sufficient' | 'Data Insufficient';
   reasons: string[];
 }
+
+export type UnifiedSystemStatus = 'LIVE' | 'DEGRADED' | 'OFFLINE' | 'SIMULATED';
+export type ConfidenceCategory = 'High' | 'Medium' | 'Needs Check';
+export type MarkovLearningStatus = 'UNINITIALIZED' | 'INSUFFICIENT_DATA' | 'ACTIVE';
+export type DatasetSource = 'REAL' | 'SIMULATED';
+
+export interface SystemStatusSummary {
+  system_status: UnifiedSystemStatus;
+  data_mode: DataMode;
+  is_simulated: boolean;
+  reason: string;
+  last_data_utc: string | null;
+  last_heartbeat_utc: string | null;
+  data_freshness_sec: number | null;
+  stale_threshold_sec: number;
+  gateway_offline_sec: number;
+  total_gateways: number;
+  online_gateways: number;
+  offline_gateways: number;
+  fresh_data_gateways: number;
+  observation_count: number;
+  gateways: Array<{
+    gateway_id: string;
+    name: string;
+    status: 'Online' | 'Degraded' | 'Offline';
+    raw_status: string;
+    last_heartbeat_utc: string | null;
+    last_data_utc: string | null;
+    age_sec: number | null;
+    connection_error: string | null;
+  }>;
+}
+
+export interface OnboardingStepStatus {
+  step: number;
+  key: string;
+  title: string;
+  description: string;
+  completed: boolean;
+  detail: string;
+  target_page: string;
+}
+
+export interface OnboardingStatusReport {
+  data_mode: DataMode;
+  completed_count: number;
+  total_steps: number;
+  all_completed: boolean;
+  steps: OnboardingStepStatus[];
+}
+
+export interface MarkovModelSummary {
+  model_name: string;
+  model_version: string;
+  data_mode: DataMode;
+  dataset_source: DatasetSource;
+  learning_status: MarkovLearningStatus;
+  total_transitions: number;
+  min_required_transitions: number;
+  alpha: number;
+  last_trained_utc: string | null;
+  last_observation_utc: string | null;
+  drift_score: number;
+  drift_status: string;
+  states: string[];
+  countsMatrix: Record<string, Record<string, number>>;
+  probabilityMatrix: Record<string, Record<string, number>>;
+  smoothing_method: string;
+}
+
+export interface ReliabilityBin {
+  bin_label: string;
+  bin_min: number;
+  bin_max: number;
+  count: number;
+  avg_confidence: number | null;
+  empirical_accuracy: number | null;
+  gap: number | null;
+}
+
+export interface RiskCoveragePoint {
+  threshold: number;
+  accepted_count: number;
+  abstained_count: number;
+  coverage: number;
+  selective_risk: number | null;
+  selective_accuracy: number | null;
+}
+
+export interface PersistedEvaluationRun {
+  id: number;
+  model_name: string;
+  model_version: string;
+  dataset_source: DatasetSource;
+  split_strategy: string;
+  train_size: number;
+  eval_size: number;
+  metrics_sufficient: boolean;
+  status_note: string;
+  accuracy: number | null;
+  precision_score: number | null;
+  recall_score: number | null;
+  f1_score: number | null;
+  false_alerts_per_shift: number | null;
+  missed_anomaly_rate: number | null;
+  ece: number | null;
+  baseline_accuracy: number | null;
+  baseline_precision: number | null;
+  baseline_recall: number | null;
+  baseline_f1: number | null;
+  ci: {
+    accuracy?: { low: number; high: number } | null;
+    precision?: { low: number; high: number } | null;
+    recall?: { low: number; high: number } | null;
+    shifts?: number;
+    group_count?: number;
+  };
+  reliability_bins: ReliabilityBin[];
+  risk_coverage: RiskCoveragePoint[];
+  evaluated_at_utc: string;
+}
+
+export interface ModelPerformanceDashboardResponse {
+  model_name: string;
+  model_version: string;
+  data_mode: DataMode;
+  dataset_source: DatasetSource;
+  learning_status: MarkovLearningStatus;
+  training_sample_size: number;
+  min_required_training_samples: number;
+  training_date_utc: string | null;
+  evaluation_sample_size: number;
+  min_required_eval_samples: number;
+  min_calibration_samples: number;
+  evaluation_date_utc: string | null;
+  data_freshness: {
+    last_data_utc: string | null;
+    age_sec: number | null;
+    system_status: UnifiedSystemStatus;
+  };
+  drift: {
+    score: number;
+    status: string;
+  };
+  markov: MarkovModelSummary;
+  latest_evaluation: PersistedEvaluationRun | null;
+  latest_attempt: PersistedEvaluationRun | null;
+  evaluation_history: PersistedEvaluationRun[];
+  ground_truth_sessions: Array<{
+    id: number;
+    session_name: string;
+    dataset_source: DatasetSource;
+    site_name: string;
+    operator_name: string;
+    observation_count: number;
+    created_at_utc: string;
+  }>;
+  total_ground_truth_observations: number;
+}
+

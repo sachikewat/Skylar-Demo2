@@ -1,6 +1,14 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
-import { ApiError, apiFetch, getApiMode, getApiToken, setApiMode, setApiToken, setOnUnauthorized } from '../lib/api.js';
-import type { DataMode, SimulatorStatus, User } from '../types/index.js';
+import { AlertTriangle, Bell, CheckCircle2, Info, ShieldAlert, X } from 'lucide-react';
+import { ApiError, apiFetch, formatLocalTime, getApiMode, getApiToken, setApiMode, setApiToken, setOnUnauthorized } from '../lib/api.js';
+import {
+  getSoundEnabled,
+  installAudioUnlockListeners,
+  playNotificationSound,
+  setSoundEnabled as persistSoundEnabled,
+  type NotificationSoundKind,
+} from '../lib/sound.js';
+import type { AlertItem, DataMode, SimulatorStatus, SystemStatusSummary, User } from '../types/index.js';
 
 export type NavPageId =
   | 'overview'
@@ -20,10 +28,26 @@ export type NavPageId =
   | 'notifications'
   | 'settings';
 
+export type SettingsTab = 'general' | 'data' | 'ai' | 'users';
+
+export interface ToastOptions {
+  title?: string;
+  severity?: 'High' | 'Medium' | 'Low';
+  actionLabel?: string;
+  onAction?: () => void;
+  silent?: boolean;
+  durationMs?: number;
+}
+
 export interface ToastItem {
   id: string;
   type: 'success' | 'error' | 'info' | 'warning';
+  title?: string;
   message: string;
+  severity?: 'High' | 'Medium' | 'Low';
+  timestamp: string;
+  actionLabel?: string;
+  onAction?: () => void;
 }
 
 interface ConfirmDialogState {
@@ -36,20 +60,20 @@ interface ConfirmDialogState {
 }
 
 interface AppContextValue {
-  theme: 'light' | 'dark';
-  setTheme: (t: 'light' | 'dark') => void;
-  toggleTheme: () => void;
   dataMode: DataMode;
   requestModeSwitch: (next: DataMode) => void;
   activePage: NavPageId;
   setActivePage: (p: NavPageId) => void;
+  settingsTab: SettingsTab;
+  setSettingsTab: (t: SettingsTab) => void;
+  openSettingsTab: (t: SettingsTab) => void;
   selectedAssetId: string | null;
   setSelectedAssetId: (id: string | null) => void;
   user: User | null;
   authLoading: boolean;
-  login: (username: string, password: string) => Promise<void>;
-  setupAdmin: (params: { username: string; email: string; full_name: string; password: string }) => Promise<void>;
-  register: (params: { username: string; email: string; full_name: string; password: string }) => Promise<void>;
+  login: (username: string, password: string, rememberMe?: boolean) => Promise<void>;
+  setupAdmin: (params: { username: string; email: string; full_name: string; password: string; rememberMe?: boolean }) => Promise<void>;
+  register: (params: { username: string; email: string; full_name: string; password: string; rememberMe?: boolean }) => Promise<void>;
   logout: () => void;
   wsConnected: boolean;
   reconnectWs: () => void;
@@ -57,7 +81,11 @@ interface AppContextValue {
   triggerRefresh: () => void;
   simulator: SimulatorStatus | null;
   refreshSimulator: () => Promise<void>;
-  notify: (type: ToastItem['type'], message: string) => void;
+  systemStatus: SystemStatusSummary | null;
+  refreshSystemStatus: () => Promise<void>;
+  notify: (type: ToastItem['type'], message: string, options?: ToastOptions) => void;
+  soundEnabled: boolean;
+  toggleSound: () => void;
   confirmAction: (opts: Omit<ConfirmDialogState, 'open'>) => void;
   openAlertsCount: number;
   setOpenAlertsCount: (n: number) => void;
@@ -66,19 +94,23 @@ interface AppContextValue {
 const AppContext = createContext<AppContextValue | null>(null);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [theme, setThemeState] = useState<'light' | 'dark'>(() => {
-    const saved = localStorage.getItem('ble_theme');
-    return saved === 'light' ? 'light' : 'dark';
-  });
-  const [dataMode] = useState<DataMode>('LIVE');
+  const [dataMode, setDataModeState] = useState<DataMode>(() => getApiMode());
   const [activePage, setActivePage] = useState<NavPageId>('overview');
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
   const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null);
+
+  const openSettingsTab = useCallback((t: SettingsTab) => {
+    setSettingsTab(t);
+    setActivePage('settings');
+  }, []);
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(true);
   const [wsConnected, setWsConnected] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
   const [simulator, setSimulator] = useState<SimulatorStatus | null>(null);
+  const [systemStatus, setSystemStatus] = useState<SystemStatusSummary | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [soundEnabled, setSoundEnabledState] = useState<boolean>(() => getSoundEnabled());
   const [openAlertsCount, setOpenAlertsCount] = useState(0);
   const [confirmState, setConfirmState] = useState<ConfirmDialogState>({
     open: false,
@@ -89,28 +121,85 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   });
 
   const wsRef = useRef<WebSocket | null>(null);
-
-  const setTheme = useCallback((next: 'light' | 'dark') => {
-    setThemeState(next);
-    localStorage.setItem('ble_theme', next);
-    document.documentElement.classList.toggle('dark', next === 'dark');
-  }, []);
-
-  const toggleTheme = useCallback(() => {
-    setTheme(theme === 'dark' ? 'light' : 'dark');
-  }, [theme, setTheme]);
+  const seenAlertUidsRef = useRef<{ LIVE: Set<string>; DEMO: Set<string> }>({
+    LIVE: new Set(),
+    DEMO: new Set(),
+  });
+  const seededModesRef = useRef<{ LIVE: boolean; DEMO: boolean }>({ LIVE: false, DEMO: false });
+  const seenAnomalyUidsRef = useRef<Set<string>>(new Set());
+  const recentIncidentRef = useRef<Map<string, number>>(new Map());
 
   useEffect(() => {
-    document.documentElement.classList.toggle('dark', theme === 'dark');
-  }, [theme]);
+    installAudioUnlockListeners();
+    document.documentElement.classList.remove('dark');
+    try {
+      localStorage.removeItem('ble_theme');
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
-  const notify = useCallback((type: ToastItem['type'], message: string) => {
+  const notify = useCallback((type: ToastItem['type'], message: string, options?: ToastOptions) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    setToasts((prev) => [...prev.slice(-4), { id, type, message }]);
+    const timestamp = formatLocalTime(new Date().toISOString());
+    const item: ToastItem = {
+      id,
+      type,
+      title: options?.title,
+      message,
+      severity: options?.severity,
+      timestamp,
+      actionLabel: options?.actionLabel,
+      onAction: options?.onAction,
+    };
+
+    setToasts((prev) => [...prev.slice(-4), item]);
+
+    if (!options?.silent) {
+      let soundKind: NotificationSoundKind = 'notification';
+      if (options?.severity === 'High') soundKind = 'alert-high';
+      else if (options?.severity === 'Medium') soundKind = 'alert-medium';
+      else if (options?.severity === 'Low') soundKind = 'alert-low';
+      else if (type === 'error') soundKind = 'error';
+      else if (type === 'warning') soundKind = 'warning';
+      else if (type === 'success') soundKind = 'success';
+      playNotificationSound(soundKind);
+    }
+
+    const duration = options?.durationMs ?? (options?.severity || type === 'error' || type === 'warning' ? 8500 : 5000);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 4500);
+    }, duration);
   }, []);
+
+  const toggleSound = useCallback(() => {
+    setSoundEnabledState((prev) => {
+      const next = !prev;
+      persistSoundEnabled(next);
+      if (next) {
+        playNotificationSound('notification', { force: true });
+      }
+      return next;
+    });
+  }, []);
+
+  const announceIncomingAlert = useCallback(
+    (alert: Partial<AlertItem> & { alert_uid: string; title?: string; message?: string; severity?: string }) => {
+      const sev =
+        alert.severity === 'High' || alert.severity === 'Medium' || alert.severity === 'Low'
+          ? alert.severity
+          : 'Medium';
+      const toastType: ToastItem['type'] = sev === 'High' ? 'error' : sev === 'Medium' ? 'warning' : 'info';
+      notify(toastType, alert.message || 'New warehouse alert triggered.', {
+        title: alert.title || 'New Alert',
+        severity: sev,
+        actionLabel: 'View alert',
+        onAction: () => setActivePage('notifications'),
+        durationMs: 9000,
+      });
+    },
+    [notify],
+  );
 
   const confirmAction = useCallback((opts: Omit<ConfirmDialogState, 'open'>) => {
     setConfirmState({ ...opts, open: true });
@@ -121,7 +210,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const refreshSimulator = useCallback(async () => {
-    setSimulator(null);
+    if (getApiMode() !== 'DEMO') {
+      setSimulator(null);
+      return;
+    }
+    try {
+      const res = await apiFetch<{ simulator: SimulatorStatus | null }>('/api/simulator/status');
+      setSimulator(res.simulator || null);
+    } catch {
+      setSimulator(null);
+    }
+  }, []);
+
+  const refreshSystemStatus = useCallback(async () => {
+    if (!getApiToken()) return;
+    try {
+      const res = await apiFetch<SystemStatusSummary>('/api/system/status');
+      setSystemStatus(res);
+    } catch {
+      // Transient fetch errors handled cleanly on next interval
+    }
   }, []);
 
   // Register global 401 handler
@@ -129,6 +237,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setOnUnauthorized(() => {
       setUser(null);
       setSimulator(null);
+      setSystemStatus(null);
       setWsConnected(false);
     });
     return () => setOnUnauthorized(null);
@@ -215,14 +324,63 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ws.onmessage = (event) => {
         try {
           const msg = JSON.parse(event.data);
+          const activeMode = getApiMode();
+          if (msg.type === 'simulator:status' && activeMode === 'DEMO') {
+            setSimulator(msg.payload as SimulatorStatus);
+          }
+
+          const matchesMode = !msg.dataMode || msg.dataMode === activeMode;
+          if (matchesMode && msg.type === 'anomaly:detected' && msg.payload) {
+            const anom = msg.payload as {
+              anomaly_uid?: string;
+              asset_id?: string;
+              anomaly_type?: string;
+              severity?: string;
+              explanation?: string;
+            };
+            const uid = anom.anomaly_uid;
+            if (uid && !seenAnomalyUidsRef.current.has(uid)) {
+              seenAnomalyUidsRef.current.add(uid);
+              if (anom.asset_id && anom.anomaly_type) {
+                recentIncidentRef.current.set(`${anom.asset_id}:${anom.anomaly_type}`, Date.now());
+              }
+              const sev =
+                anom.severity === 'High' || anom.severity === 'Medium' || anom.severity === 'Low'
+                  ? anom.severity
+                  : 'High';
+              notify(sev === 'High' ? 'error' : 'warning', anom.explanation || 'Unusual asset movement detected.', {
+                title: `${anom.anomaly_type || 'Anomaly'}${anom.asset_id ? `: ${anom.asset_id}` : ''}`,
+                severity: sev,
+                actionLabel: 'Inspect',
+                onAction: () => setActivePage('anomalies'),
+                durationMs: 9000,
+              });
+            }
+          }
+
+          if (matchesMode && msg.type === 'alert:created' && msg.payload) {
+            const alert = msg.payload as Partial<AlertItem> & { alert_uid?: string; alert_type?: string; asset_id?: string };
+            if (alert.alert_uid && !seenAlertUidsRef.current[activeMode].has(alert.alert_uid)) {
+              seenAlertUidsRef.current[activeMode].add(alert.alert_uid);
+              seededModesRef.current[activeMode] = true;
+              const incidentKey = alert.asset_id && alert.alert_type ? `${alert.asset_id}:${alert.alert_type}` : '';
+              const lastAnomalyAt = incidentKey ? recentIncidentRef.current.get(incidentKey) : undefined;
+              const isDuplicateAnomalyAlert = typeof lastAnomalyAt === 'number' && Date.now() - lastAnomalyAt < 2000;
+              if (!isDuplicateAnomalyAlert) {
+                announceIncomingAlert({ ...alert, alert_uid: alert.alert_uid });
+              }
+            }
+          }
+
           if (
             msg.type === 'observation:raw' ||
             msg.type === 'telemetry:updated' ||
             msg.type === 'anomaly:detected' ||
             msg.type === 'alert:created' ||
-            msg.type === 'gateway:status'
+            msg.type === 'gateway:status' ||
+            msg.type === 'simulator:status'
           ) {
-            if (!msg.dataMode || msg.dataMode === 'LIVE') {
+            if (matchesMode) {
               scheduleWsRefresh();
             }
           }
@@ -248,35 +406,116 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (wsRefreshTimer) clearTimeout(wsRefreshTimer);
       wsRef.current?.close();
     };
-  }, [user]);
+  }, [user, announceIncomingAlert, notify]);
 
   const reconnectWs = useCallback(() => {
     connectWsFnRef.current?.();
   }, []);
 
-  // Keep open alert count synced
-  useEffect(() => {
-    if (!user) return;
-    apiFetch<{ alerts: Array<{ status: string }> }>('/api/alerts')
-      .then((res) => {
-        setOpenAlertsCount(res.alerts.filter((a) => a.status === 'Active').length);
-      })
-      .catch(() => {});
-  }, [user, dataMode, refreshTick]);
+  const syncAlerts = useCallback(
+    async (modeAtCall: DataMode) => {
+      try {
+        const res = await apiFetch<{ alerts: AlertItem[] }>('/api/alerts');
+        if (getApiMode() !== modeAtCall) return;
+        const activeAlerts = res.alerts.filter((a) => a.status === 'Active');
+        setOpenAlertsCount(activeAlerts.length);
 
-  const requestModeSwitch = useCallback(
-    (_next: DataMode) => {
-      setApiMode('LIVE');
-      notify('info', 'Application operates strictly on live Gateway API telemetry.');
+        const seen = seenAlertUidsRef.current[modeAtCall];
+        if (!seededModesRef.current[modeAtCall]) {
+          res.alerts.forEach((a) => seen.add(a.alert_uid));
+          seededModesRef.current[modeAtCall] = true;
+        } else {
+          const newlyCreated = activeAlerts.filter((a) => !seen.has(a.alert_uid));
+          newlyCreated.forEach((a) => seen.add(a.alert_uid));
+          if (newlyCreated.length > 0) {
+            // Announce newest alerts cleanly (cap burst at 2 popups)
+            newlyCreated.slice(0, 2).forEach((a) => announceIncomingAlert(a));
+          }
+        }
+      } catch {
+        // Ignore transient network errors
+      }
     },
-    [notify]
+    [announceIncomingAlert],
   );
 
-  const login = async (username: string, password: string) => {
+  // Keep open alert count, unified device status, and simulator synced
+  useEffect(() => {
+    if (!user) {
+      seenAlertUidsRef.current = { LIVE: new Set(), DEMO: new Set() };
+      seededModesRef.current = { LIVE: false, DEMO: false };
+      seenAnomalyUidsRef.current.clear();
+      recentIncidentRef.current.clear();
+      return;
+    }
+    void syncAlerts(dataMode);
+    void refreshSystemStatus();
+    void refreshSimulator();
+  }, [user, dataMode, refreshTick, syncAlerts, refreshSystemStatus, refreshSimulator]);
+
+  // Periodic background health, heartbeat freshness, and alert sync every 8s
+  useEffect(() => {
+    if (!user) return;
+    const timer = setInterval(() => {
+      void refreshSystemStatus();
+      void syncAlerts(getApiMode());
+    }, 8000);
+    return () => clearInterval(timer);
+  }, [user, dataMode, refreshSystemStatus, syncAlerts]);
+
+  const requestModeSwitch = useCallback(
+    (next: DataMode) => {
+      const apply = () => {
+        setApiMode(next);
+        setDataModeState(next);
+        setRefreshTick((t) => t + 1);
+        void refreshSystemStatus();
+        void refreshSimulator();
+        notify(
+          next === 'DEMO' ? 'warning' : 'info',
+          next === 'DEMO'
+            ? 'Switched to DEMO mode — all telemetry, alerts, and evaluations are SIMULATED DATA.'
+            : 'Switched to LIVE mode — monitoring physical BLE gateways and real telemetry.'
+        );
+      };
+      apply();
+    },
+    [notify, refreshSimulator, refreshSystemStatus]
+  );
+
+  const storeBrowserCredential = async (id: string, password: string, name?: string) => {
+    try {
+      const win = window as unknown as {
+        PasswordCredential?: new (data: { id: string; password: string; name?: string }) => Credential;
+      };
+      if (win.PasswordCredential && navigator.credentials?.store) {
+        const cred = new win.PasswordCredential({ id, password, name });
+        await navigator.credentials.store(cred);
+      }
+    } catch {
+      // Ignore unsupported iframe/browser credential storage errors
+    }
+  };
+
+  const applySavedUsernamePreference = (username: string, rememberMe: boolean) => {
+    if (rememberMe) {
+      localStorage.setItem('ble_saved_username', username);
+      localStorage.setItem('ble_remember_me', '1');
+    } else {
+      localStorage.removeItem('ble_saved_username');
+      localStorage.setItem('ble_remember_me', '0');
+    }
+  };
+
+  const login = async (username: string, password: string, rememberMe = true) => {
     const res = await apiFetch<{ user: User; token: string }>('/api/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ username, password }),
+      body: JSON.stringify({ username, password, rememberMe }),
     });
+    applySavedUsernamePreference(res.user.username, rememberMe);
+    if (rememberMe) {
+      void storeBrowserCredential(res.user.username, password, res.user.full_name);
+    }
     setApiToken(res.token);
     setUser(res.user);
     setActivePage('overview');
@@ -285,11 +524,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     notify('success', `Signed in as ${res.user.full_name} (${res.user.role_name})`);
   };
 
-  const setupAdmin = async (params: { username: string; email: string; full_name: string; password: string }) => {
+  const setupAdmin = async (params: { username: string; email: string; full_name: string; password: string; rememberMe?: boolean }) => {
+    const rememberMe = params.rememberMe !== false;
     const res = await apiFetch<{ user: User; token: string }>('/api/auth/setup', {
       method: 'POST',
-      body: JSON.stringify(params),
+      body: JSON.stringify({ ...params, rememberMe }),
     });
+    applySavedUsernamePreference(res.user.username, rememberMe);
+    if (rememberMe) {
+      void storeBrowserCredential(res.user.username, params.password, res.user.full_name);
+    }
     setApiToken(res.token);
     setUser(res.user);
     setActivePage('overview');
@@ -298,11 +542,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     notify('success', `Administrator "${res.user.username}" created and signed in.`);
   };
 
-  const register = async (params: { username: string; email: string; full_name: string; password: string }) => {
+  const register = async (params: { username: string; email: string; full_name: string; password: string; rememberMe?: boolean }) => {
+    const rememberMe = params.rememberMe !== false;
     const res = await apiFetch<{ user: User; token: string }>('/api/auth/register', {
       method: 'POST',
-      body: JSON.stringify(params),
+      body: JSON.stringify({ ...params, rememberMe }),
     });
+    applySavedUsernamePreference(res.user.username, rememberMe);
+    if (rememberMe) {
+      void storeBrowserCredential(res.user.username, params.password, res.user.full_name);
+    }
     setApiToken(res.token);
     setUser(res.user);
     setActivePage('overview');
@@ -323,13 +572,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   return (
     <AppContext.Provider
       value={{
-        theme,
-        setTheme,
-        toggleTheme,
         dataMode,
         requestModeSwitch,
         activePage,
         setActivePage,
+        settingsTab,
+        setSettingsTab,
+        openSettingsTab,
         selectedAssetId,
         setSelectedAssetId,
         user,
@@ -344,7 +593,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         triggerRefresh,
         simulator,
         refreshSimulator,
+        systemStatus,
+        refreshSystemStatus,
         notify,
+        soundEnabled,
+        toggleSound,
         confirmAction,
         openAlertsCount,
         setOpenAlertsCount,
@@ -352,30 +605,102 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     >
       {children}
 
-      {/* Global Toast Notifications */}
-      <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm">
-        {toasts.map((t) => (
-          <div
-            key={t.id}
-            className={`px-4 py-3 rounded-lg border text-sm font-medium shadow-md bg-white dark:bg-slate-900 flex items-center justify-between gap-3 ${
-              t.type === 'error'
-                ? 'border-red-300 dark:border-red-800 text-red-800 dark:text-red-300'
-                : t.type === 'warning'
-                ? 'border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-300'
-                : t.type === 'success'
-                ? 'border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300'
-                : 'border-blue-200 dark:border-blue-800 text-slate-800 dark:text-slate-100'
-            }`}
-          >
-            <span>{t.message}</span>
-            <button
-              onClick={() => setToasts((prev) => prev.filter((x) => x.id !== t.id))}
-              className="text-xs text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+      {/* Global Popup Notifications */}
+      <div
+        aria-live="polite"
+        aria-label="Live notifications"
+        className="fixed top-20 right-4 sm:right-6 z-50 flex flex-col gap-2.5 w-[calc(100vw-2rem)] max-w-sm pointer-events-none"
+      >
+        {toasts.map((t) => {
+          const isHigh = t.severity === 'High' || t.type === 'error';
+          const isWarn = t.severity === 'Medium' || t.type === 'warning';
+          const isSuccess = t.type === 'success';
+          const accentBar = isHigh
+            ? 'bg-red-600'
+            : isWarn
+            ? 'bg-amber-500'
+            : isSuccess
+            ? 'bg-emerald-600'
+            : 'bg-[#C2410C]';
+          const iconWrap = isHigh
+            ? 'bg-red-50 text-red-600 border-red-200'
+            : isWarn
+            ? 'bg-amber-50 text-amber-600 border-amber-200'
+            : isSuccess
+            ? 'bg-emerald-50 text-emerald-600 border-emerald-200'
+            : 'bg-[#FFF1E6] text-[#C2410C] border-[#FED7AA]';
+
+          return (
+            <div
+              key={t.id}
+              role="status"
+              className="pointer-events-auto relative overflow-hidden rounded-2xl border border-[#E1E6EF] bg-white shadow-lg p-3.5 pl-4 flex items-start gap-3 transition-all"
             >
-              Dismiss
-            </button>
-          </div>
-        ))}
+              <span aria-hidden="true" className={`absolute left-0 top-0 bottom-0 w-1 ${accentBar}`} />
+              <div className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 mt-0.5 ${iconWrap}`}>
+                {isHigh ? (
+                  <ShieldAlert className="w-4 h-4" />
+                ) : isWarn ? (
+                  <AlertTriangle className="w-4 h-4" />
+                ) : isSuccess ? (
+                  <CheckCircle2 className="w-4 h-4" />
+                ) : t.severity ? (
+                  <Bell className="w-4 h-4" />
+                ) : (
+                  <Info className="w-4 h-4" />
+                )}
+              </div>
+
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-900 truncate">
+                    {t.title || (isHigh ? 'Alert' : isWarn ? 'Warning' : isSuccess ? 'Confirmed' : 'Notification')}
+                  </span>
+                  <span className="text-[10px] text-slate-400 whitespace-nowrap shrink-0 tabular-nums">
+                    {t.timestamp}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-600 leading-relaxed line-clamp-3">{t.message}</p>
+                {(t.actionLabel || t.severity) && (
+                  <div className="pt-1 flex items-center justify-between gap-2">
+                    {t.severity ? (
+                      <span
+                        className={`text-[11px] font-semibold ${
+                          isHigh ? 'text-red-700' : isWarn ? 'text-amber-700' : 'text-[#C2410C]'
+                        }`}
+                      >
+                        {t.severity} severity
+                      </span>
+                    ) : (
+                      <span />
+                    )}
+                    {t.actionLabel && t.onAction && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          t.onAction?.();
+                          setToasts((prev) => prev.filter((x) => x.id !== t.id));
+                        }}
+                        className="text-xs font-semibold text-[#C2410C] hover:text-[#9A3412] focus-visible:outline-none focus-visible:underline"
+                      >
+                        {t.actionLabel} →
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setToasts((prev) => prev.filter((x) => x.id !== t.id))}
+                aria-label="Dismiss notification"
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-[#F4F6FA] shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C2410C]"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          );
+        })}
       </div>
 
       {/* Global Confirmation Dialog */}

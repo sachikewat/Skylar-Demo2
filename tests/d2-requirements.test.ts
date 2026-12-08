@@ -1,0 +1,602 @@
+import test, { after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import net from 'node:net';
+import { spawn, type ChildProcess } from 'node:child_process';
+import Database from 'better-sqlite3';
+
+const ROOT_DIR = process.cwd();
+const STRONG_JWT_SECRET = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90';
+const STRONG_CRED_SECRET = '09f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a';
+const STRONG_INGEST_KEY = 'ingest_d2_test_key_1234567890abcdef1234567890abcdef';
+
+const tempDirs: string[] = [];
+const activeProcs: ChildProcess[] = [];
+
+function createTempDataDir(prefix = 'ble-d2-test-'): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function getFreePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      if (!addr || typeof addr === 'string') {
+        srv.close(() => reject(new Error('Failed to allocate port')));
+        return;
+      }
+      const { port } = addr;
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
+async function startTestServer(envOverrides: Record<string, string | undefined>) {
+  const port = await getFreePort();
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    NODE_ENV: 'production',
+    PORT: String(port),
+    JWT_SECRET: STRONG_JWT_SECRET,
+    CREDENTIALS_SECRET: STRONG_CRED_SECRET,
+    LIVE_INGEST_API_KEY: STRONG_INGEST_KEY,
+    BOOTSTRAP_ADMIN_USERNAME: 'd2admin',
+    BOOTSTRAP_ADMIN_EMAIL: 'd2admin@example.com',
+    BOOTSTRAP_ADMIN_PASSWORD: 'D2Admin!2026Strong',
+    ...envOverrides,
+  };
+  for (const [k, v] of Object.entries(envOverrides)) {
+    if (v === undefined) delete env[k];
+  }
+
+  const child = spawn(process.execPath, ['server.ts'], {
+    cwd: ROOT_DIR,
+    env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  activeProcs.push(child);
+
+  let logs = '';
+  child.stdout.on('data', (d) => {
+    logs += d.toString();
+  });
+  child.stderr.on('data', (d) => {
+    logs += d.toString();
+  });
+
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const deadline = Date.now() + 12000;
+  let exitedEarly = false;
+  child.once('exit', () => {
+    exitedEarly = true;
+  });
+
+  while (Date.now() < deadline) {
+    if (exitedEarly) {
+      throw new Error(`Server exited early during startup:\n${logs}`);
+    }
+    try {
+      const res = await fetch(`${baseUrl}/api/health`);
+      if (res.ok) {
+        return {
+          port,
+          baseUrl,
+          stop: async () => {
+            if (child.exitCode !== null || child.killed) return;
+            await new Promise<void>((resStop) => {
+              const timer = setTimeout(() => {
+                child.kill('SIGKILL');
+                resStop();
+              }, 3000);
+              child.once('exit', () => {
+                clearTimeout(timer);
+                resStop();
+              });
+              child.kill('SIGTERM');
+            });
+          },
+        };
+      }
+    } catch {
+      // Wait for socket bind
+    }
+    await new Promise((r) => setTimeout(r, 150));
+  }
+
+  child.kill('SIGKILL');
+  throw new Error(`Timed out waiting for server at ${baseUrl}:\n${logs}`);
+}
+
+async function loginAdmin(baseUrl: string): Promise<string> {
+  const res = await fetch(`${baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'd2admin', password: 'D2Admin!2026Strong' }),
+  });
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as { token: string };
+  return body.token;
+}
+
+after(() => {
+  for (const proc of activeProcs) {
+    if (proc.exitCode === null && !proc.killed) {
+      proc.kill('SIGKILL');
+    }
+  }
+  for (const dir of tempDirs) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
+  }
+});
+
+test('Scenarios 1-4: Unified device status (OFFLINE -> DEGRADED -> LIVE -> Disconnected High Alert)', async () => {
+  const dataDir = createTempDataDir();
+  const srv = await startTestServer({ DATA_DIR: dataDir });
+
+  try {
+    const token = await loginAdmin(srv.baseUrl);
+    const authHeaders = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    };
+
+    // Scenario 1: No BLE gateway connected -> OFFLINE & zero observations (no false compliance)
+    const status1 = await (await fetch(`${srv.baseUrl}/api/system/status`, { headers: authHeaders })).json();
+    assert.equal(status1.system_status, 'OFFLINE');
+    assert.equal(status1.total_gateways, 0);
+    assert.equal(status1.observation_count, 0);
+    assert.equal(status1.last_data_utc, null);
+
+    const anom1 = await (await fetch(`${srv.baseUrl}/api/anomalies`, { headers: authHeaders })).json();
+    assert.equal(anom1.observationCount, 0);
+    assert.equal(anom1.anomalies.length, 0);
+
+    // Get zone IDs
+    const zonesRes = await (await fetch(`${srv.baseUrl}/api/zones`, { headers: authHeaders })).json();
+    const recZone = zonesRes.zones.find((z: { name: string }) => z.name === 'Receiving');
+    assert.ok(recZone);
+
+    // Register LIVE gateway + WMS asset + beacon
+    const gwCreate = await fetch(`${srv.baseUrl}/api/gateways`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        gateway_id: 'GW-D2-REC',
+        name: 'Receiving Dock Gateway',
+        ip_address: '10.10.2.10',
+        protocol: 'HTTP_REST',
+        assigned_zone_id: recZone.id,
+      }),
+    });
+    assert.equal(gwCreate.status, 201);
+
+    // Scenario 2: Gateway connected via valid heartbeat, 0 observations -> DEGRADED
+    const hbRes = await fetch(`${srv.baseUrl}/api/live/gao/heartbeat/GW-D2-REC`, {
+      method: 'POST',
+      headers: { 'x-api-key': STRONG_INGEST_KEY },
+    });
+    assert.equal(hbRes.status, 200);
+
+    const status2 = await (await fetch(`${srv.baseUrl}/api/system/status`, { headers: authHeaders })).json();
+    assert.equal(status2.system_status, 'DEGRADED');
+    assert.equal(status2.online_gateways, 1);
+    assert.equal(status2.observation_count, 0);
+    assert.equal(status2.last_data_utc, null);
+
+    // Onboarding Step 3: Import WMS/ASN asset bound to beacon BLE-D2-01
+    const wmsRes = await fetch(`${srv.baseUrl}/api/wms/import`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        format: 'CSV',
+        csv: 'asn_number,asset_id,asset_name,asset_type,beacon_id,expected_zone\nASN-D2-1,CART-D2-1,D2 Cart 1,Material Cart,BLED201,Receiving',
+      }),
+    });
+    assert.equal(wmsRes.status, 201);
+
+    // Scenario 3: Gateway receiving live observations -> LIVE + fresh last_data_utc + probabilities sum to 1
+    const ingestRes = await fetch(`${srv.baseUrl}/api/live/gao/ingest`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': STRONG_INGEST_KEY,
+      },
+      body: JSON.stringify({
+        gateway_id: 'GW-D2-REC',
+        beacon_id: 'BLED201',
+        ts_utc: new Date().toISOString(),
+        rssi_dbm: -55,
+        battery: 94,
+      }),
+    });
+    assert.equal(ingestRes.status, 202);
+
+    const status3 = await (await fetch(`${srv.baseUrl}/api/system/status`, { headers: authHeaders })).json();
+    assert.equal(status3.system_status, 'LIVE');
+    assert.equal(status3.online_gateways, 1);
+    assert.ok(status3.observation_count >= 1);
+    assert.ok(status3.last_data_utc);
+
+    const assetsRes = await (await fetch(`${srv.baseUrl}/api/assets`, { headers: authHeaders })).json();
+    const cart = assetsRes.assets.find((a: { asset_id: string }) => a.asset_id === 'CART-D2-1');
+    assert.ok(cart);
+    assert.equal(cart.current_zone_name, 'Receiving');
+    assert.ok(['High', 'Medium', 'Needs Check'].includes(cart.confidence_category));
+    const probSum = Object.values(cart.zone_probabilities as Record<string, number>).reduce((a, b) => a + b, 0);
+    assert.ok(Math.abs(probSum - 1) <= 0.005, `Expected zone_probabilities sum ~ 1.0, got ${probSum}`);
+
+    // Scenario 4a: Gateway manually disconnected during monitoring -> OFFLINE + High severity disconnect alert
+    const discRes = await fetch(`${srv.baseUrl}/api/gateways/GW-D2-REC/disconnect`, {
+      method: 'POST',
+      headers: authHeaders,
+    });
+    assert.equal(discRes.status, 200);
+
+    const status4a = await (await fetch(`${srv.baseUrl}/api/system/status`, { headers: authHeaders })).json();
+    assert.equal(status4a.system_status, 'OFFLINE');
+    assert.equal(status4a.online_gateways, 0);
+
+    const alertsRes = await (await fetch(`${srv.baseUrl}/api/alerts`, { headers: authHeaders })).json();
+    const gwAlert = alertsRes.alerts.find((a: { title: string }) => a.title.includes('Gateway Disconnected'));
+    assert.ok(gwAlert, 'Expected Gateway Disconnected notification');
+    assert.equal(gwAlert.severity, 'High');
+    assert.ok(gwAlert.trigger_condition);
+
+    // Scenario 4b: Stale heartbeat auto-expiry check
+    const db = new Database(path.join(dataDir, 'ble_analytics.db'));
+    const staleIso = new Date(Date.now() - 120_000).toISOString();
+    db.prepare("UPDATE gateways SET status = 'ONLINE', last_heartbeat_utc = ?, last_data_utc = ? WHERE gateway_id = 'GW-D2-REC' AND data_mode = 'LIVE'").run(staleIso, staleIso);
+    db.close();
+
+    const status4b = await (await fetch(`${srv.baseUrl}/api/system/status`, { headers: authHeaders })).json();
+    assert.equal(status4b.system_status, 'OFFLINE');
+  } finally {
+    await srv.stop();
+  }
+});
+
+test('Scenario 5: Simulated data mode (SIMULATED status, isolated from LIVE data)', async () => {
+  const dataDir = createTempDataDir();
+  const srv = await startTestServer({ DATA_DIR: dataDir });
+
+  try {
+    const token = await loginAdmin(srv.baseUrl);
+    const demoHeaders = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+      'x-data-mode': 'DEMO',
+    };
+    const liveHeaders = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+      'x-data-mode': 'LIVE',
+    };
+
+    const startRes = await fetch(`${srv.baseUrl}/api/simulator/start?mode=DEMO`, {
+      method: 'POST',
+      headers: demoHeaders,
+      body: JSON.stringify({ speed: 2, scenario: 'normal_workflow' }),
+    });
+    assert.equal(startRes.status, 200);
+
+    const injectRes = await fetch(`${srv.baseUrl}/api/simulator/inject?mode=DEMO`, {
+      method: 'POST',
+      headers: demoHeaders,
+      body: JSON.stringify({ scenario: 'unexpected_return' }),
+    });
+    assert.equal(injectRes.status, 200);
+
+    const demoStatus = await (await fetch(`${srv.baseUrl}/api/system/status?mode=DEMO`, { headers: demoHeaders })).json();
+    assert.equal(demoStatus.system_status, 'SIMULATED');
+    assert.equal(demoStatus.is_simulated, true);
+
+    // LIVE mode remains completely unaffected & OFFLINE
+    const liveStatus = await (await fetch(`${srv.baseUrl}/api/system/status?mode=LIVE`, { headers: liveHeaders })).json();
+    assert.equal(liveStatus.system_status, 'OFFLINE');
+    assert.equal(liveStatus.observation_count, 0);
+
+    await fetch(`${srv.baseUrl}/api/simulator/stop?mode=DEMO`, { method: 'POST', headers: demoHeaders });
+  } finally {
+    await srv.stop();
+  }
+});
+
+test('Scenarios 6-9: Normal flow vs Anomaly detection, Insufficient Markov data, and Deterministic Laplace Markov Learning across restarts', async () => {
+  const dataDir = createTempDataDir();
+  const srv1 = await startTestServer({ DATA_DIR: dataDir });
+
+  let savedProbMatrix: Record<string, Record<string, number>> = {};
+
+  try {
+    const token = await loginAdmin(srv1.baseUrl);
+    const authHeaders = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    };
+
+    // Setup 3 gateways mapped to Receiving, Storage, Dispatch
+    const zonesRes = await (await fetch(`${srv1.baseUrl}/api/zones`, { headers: authHeaders })).json();
+    const recZone = zonesRes.zones.find((z: { name: string }) => z.name === 'Receiving');
+    const stoZone = zonesRes.zones.find((z: { name: string }) => z.name === 'Storage');
+    const disZone = zonesRes.zones.find((z: { name: string }) => z.name === 'Dispatch');
+
+    for (const [gwId, zId] of [
+      ['GW-REC', recZone.id],
+      ['GW-STO', stoZone.id],
+      ['GW-DIS', disZone.id],
+    ] as const) {
+      const r = await fetch(`${srv1.baseUrl}/api/gateways`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          gateway_id: gwId,
+          name: gwId,
+          ip_address: '10.10.3.1',
+          protocol: 'HTTP_REST',
+          assigned_zone_id: zId,
+        }),
+      });
+      assert.equal(r.status, 201);
+    }
+
+    // Create 2 assets
+    for (const [assetId, beaconId] of [
+      ['CART-NORM', 'BCNNORM01'],
+      ['CART-ANOM', 'BCNANOM01'],
+    ]) {
+      const aRes = await fetch(`${srv1.baseUrl}/api/assets`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          asset_id: assetId,
+          name: assetId,
+          asset_type: 'Material Cart',
+          beacon_id: beaconId,
+        }),
+      });
+      assert.equal(aRes.status, 201);
+    }
+
+    // Scenario 8: Initially UNINITIALIZED (< 10 transitions)
+    const mkInit = await (await fetch(`${srv1.baseUrl}/api/markov/status`, { headers: authHeaders })).json();
+    assert.equal(mkInit.learning_status, 'UNINITIALIZED');
+    assert.equal(mkInit.total_transitions, 0);
+
+    // Scenario 6: Normal movement sequence Receiving -> Storage -> Dispatch -> 0 anomalies, >0 observations
+    const sendObs = async (gw: string, beacon: string, offsetMs: number) => {
+      const res = await fetch(`${srv1.baseUrl}/api/live/gao/ingest`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-api-key': STRONG_INGEST_KEY },
+        body: JSON.stringify({
+          gateway_id: gw,
+          beacon_id: beacon,
+          ts_utc: new Date(Date.now() + offsetMs).toISOString(),
+          rssi_dbm: -52,
+          battery: 90,
+        }),
+      });
+      assert.equal(res.status, 202);
+    };
+
+    const baseTs = Date.now();
+    await sendObs('GW-REC', 'BCNNORM01', 20_000);
+    await sendObs('GW-STO', 'BCNNORM01', 40_000);
+    await sendObs('GW-DIS', 'BCNNORM01', 60_000);
+
+    const anomsNorm = await (await fetch(`${srv1.baseUrl}/api/anomalies`, { headers: authHeaders })).json();
+    assert.ok(anomsNorm.observationCount >= 3);
+    assert.equal(anomsNorm.anomalies.length, 0, 'Nominal Receiving -> Storage -> Dispatch should produce 0 anomalies');
+
+    // Scenario 8 continued: 2 transitions -> INSUFFICIENT_DATA
+    const mkPartial = await (await fetch(`${srv1.baseUrl}/api/markov/status`, { headers: authHeaders })).json();
+    assert.equal(mkPartial.learning_status, 'INSUFFICIENT_DATA');
+    assert.ok(mkPartial.total_transitions > 0 && mkPartial.total_transitions < 10);
+
+    // Scenario 7: Trigger an anomaly (Receiving -> Dispatch skipped Storage)
+    await sendObs('GW-REC', 'BCNANOM01', 80_000);
+    await sendObs('GW-DIS', 'BCNANOM01', 100_000);
+
+    const anomsDetected = await (await fetch(`${srv1.baseUrl}/api/anomalies`, { headers: authHeaders })).json();
+    assert.ok(anomsDetected.anomalies.length >= 1, 'Skipped Storage should trigger workflow anomaly');
+    const firstAnom = anomsDetected.anomalies[0];
+    assert.ok(['High', 'Medium', 'Low'].includes(firstAnom.severity));
+    assert.notEqual(firstAnom.severity, 'Critical');
+    assert.ok(['High', 'Medium', 'Needs Check'].includes(firstAnom.confidence_category));
+    assert.ok(firstAnom.trigger_condition);
+    assert.ok(firstAnom.explanation);
+    assert.ok(firstAnom.abstention_reason, 'When Markov transitions < 10, abstention_reason must explain fallback');
+
+    // Scenario 9: Drive >= 10 valid transitions to activate Laplace-smoothed Markov learning
+    for (let i = 0; i < 4; i += 1) {
+      const cycleBase = 120_000 + i * 60_000;
+      await sendObs('GW-REC', 'BCNNORM01', cycleBase);
+      await sendObs('GW-STO', 'BCNNORM01', cycleBase + 20_000);
+      await sendObs('GW-DIS', 'BCNNORM01', cycleBase + 40_000);
+    }
+    void baseTs;
+
+    const mkActive1 = await (await fetch(`${srv1.baseUrl}/api/markov/status`, { headers: authHeaders })).json();
+    assert.equal(mkActive1.learning_status, 'ACTIVE');
+    assert.ok(mkActive1.total_transitions >= 10);
+    assert.ok(mkActive1.countsMatrix.Receiving.Storage >= 4);
+
+    // Every row in probabilityMatrix must sum to 1.000
+    for (const rowState of Object.keys(mkActive1.probabilityMatrix)) {
+      const rowSum = Object.values(mkActive1.probabilityMatrix[rowState] as Record<string, number>).reduce((a, b) => a + b, 0);
+      assert.ok(Math.abs(rowSum - 1) <= 0.002, `Row ${rowState} sum expected 1.000, got ${rowSum}`);
+    }
+
+    // Deterministic check: rebuild produces identical matrix
+    const mkRebuilt = await (
+      await fetch(`${srv1.baseUrl}/api/markov/rebuild`, { method: 'POST', headers: authHeaders })
+    ).json();
+    assert.deepEqual(mkRebuilt.probabilityMatrix, mkActive1.probabilityMatrix);
+    savedProbMatrix = mkActive1.probabilityMatrix;
+  } finally {
+    await srv1.stop();
+  }
+
+  // Persistence across server restart
+  const srv2 = await startTestServer({ DATA_DIR: dataDir });
+  try {
+    const token = await loginAdmin(srv2.baseUrl);
+    const mkAfterRestart = await (
+      await fetch(`${srv2.baseUrl}/api/markov/status`, {
+        headers: { Authorization: `Bearer ${token}` },
+      })
+    ).json();
+    assert.equal(mkAfterRestart.learning_status, 'ACTIVE');
+    assert.deepEqual(mkAfterRestart.probabilityMatrix, savedProbMatrix);
+  } finally {
+    await srv2.stop();
+  }
+});
+
+test('Scenario 10 & Security: Model Evaluation with REAL and SIMULATED provenance isolation, grouped splits, Wilson CIs, ECE, Risk-Coverage, and RBAC/Input validation', async () => {
+  const dataDir = createTempDataDir();
+  const srv = await startTestServer({ DATA_DIR: dataDir });
+
+  try {
+    const token = await loginAdmin(srv.baseUrl);
+    const liveHeaders = { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, 'x-data-mode': 'LIVE' };
+    const demoHeaders = { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, 'x-data-mode': 'DEMO' };
+
+    // Security check: unauthenticated access to protected analytics/evaluation endpoints rejected
+    const unauthPerf = await fetch(`${srv.baseUrl}/api/model-performance`);
+    assert.equal(unauthPerf.status, 401);
+
+    // Security check: weak password rejected on user creation
+    const weakUserRes = await fetch(`${srv.baseUrl}/api/users`, {
+      method: 'POST',
+      headers: liveHeaders,
+      body: JSON.stringify({
+        username: 'weakop',
+        email: 'weakop@example.com',
+        full_name: 'Weak Op',
+        password: 'admin',
+        role_id: 3,
+      }),
+    });
+    assert.equal(weakUserRes.status, 400);
+
+    // Insufficient evaluation data (< 5) -> metrics_sufficient: false, no fabricated metrics
+    const emptyEval = await (
+      await fetch(`${srv.baseUrl}/api/validation/evaluate`, {
+        method: 'POST',
+        headers: liveHeaders,
+        body: JSON.stringify({ split_by: 'day', dataset_source: 'REAL' }),
+      })
+    ).json();
+    assert.equal(emptyEval.metrics_sufficient, false);
+    assert.equal(emptyEval.accuracy, null);
+
+    // Create 18 REAL labelled observations across 3 distinct days & 2 sites
+    const realObs = [];
+    for (let i = 0; i < 18; i += 1) {
+      const day = i < 6 ? '2026-12-01' : i < 12 ? '2026-12-02' : '2026-12-03';
+      const isAnom = i % 4 === 3;
+      realObs.push({
+        asset_id: `CART-GT-${(i % 3) + 1}`,
+        true_zone_name: isAnom ? 'Receiving' : i % 2 === 0 ? 'Storage' : 'Dispatch',
+        previous_zone_name: isAnom ? 'Storage' : i % 2 === 0 ? 'Receiving' : 'Storage',
+        observed_at_utc: `${day}T10:${String(i).padStart(2, '0')}:00.000Z`,
+        site_name: i < 9 ? 'Site-North' : 'Site-South',
+        is_anomaly: isAnom,
+        true_anomaly_type: isAnom ? 'Unexpected Return' : null,
+      });
+    }
+
+    const gtRealRes = await fetch(`${srv.baseUrl}/api/validation/sessions`, {
+      method: 'POST',
+      headers: liveHeaders,
+      body: JSON.stringify({
+        session_name: 'Audit Real Shift Validation',
+        dataset_source: 'REAL',
+        site_name: 'Site-North',
+        observations: realObs,
+      }),
+    });
+    assert.equal(gtRealRes.status, 201);
+
+    // Run REAL evaluation grouped by day
+    const realEval = await (
+      await fetch(`${srv.baseUrl}/api/validation/evaluate`, {
+        method: 'POST',
+        headers: liveHeaders,
+        body: JSON.stringify({ split_by: 'day', dataset_source: 'REAL' }),
+      })
+    ).json();
+    assert.equal(realEval.dataset_source, 'REAL');
+    assert.equal(realEval.split_strategy, 'day');
+    assert.equal(realEval.metrics_sufficient, true);
+    assert.ok(realEval.eval_size >= 5);
+    assert.ok(realEval.accuracy !== null);
+    assert.ok(realEval.precision_score !== null);
+    assert.ok(realEval.recall_score !== null);
+    assert.ok(realEval.f1_score !== null);
+    assert.ok(realEval.baseline_accuracy !== null);
+    assert.ok(realEval.ci.accuracy && realEval.ci.accuracy.low <= realEval.ci.accuracy.high);
+    assert.ok(Array.isArray(realEval.risk_coverage) && realEval.risk_coverage.length > 0);
+
+    // Create 16 SIMULATED observations in DEMO mode and evaluate with ECE >= 10 eval samples? Use 16 samples across 2 sites
+    const simObs = [];
+    for (let i = 0; i < 16; i += 1) {
+      const site = i < 6 ? 'Sim-Bay-A' : 'Sim-Bay-B';
+      const day = i < 6 ? '2026-12-04' : '2026-12-05';
+      const isAnom = i % 3 === 0;
+      simObs.push({
+        asset_id: `SIM-CART-${(i % 4) + 1}`,
+        true_zone_name: isAnom ? 'Dispatch' : 'Storage',
+        previous_zone_name: isAnom ? 'Receiving' : 'Receiving',
+        observed_at_utc: `${day}T14:${String(i).padStart(2, '0')}:00.000Z`,
+        site_name: site,
+        is_anomaly: isAnom,
+        true_anomaly_type: isAnom ? 'Route Deviation' : null,
+      });
+    }
+
+    const gtSimRes = await fetch(`${srv.baseUrl}/api/validation/sessions?mode=DEMO`, {
+      method: 'POST',
+      headers: demoHeaders,
+      body: JSON.stringify({
+        session_name: 'Simulated Validation Dataset',
+        dataset_source: 'SIMULATED',
+        site_name: 'Sim-Bay-A',
+        observations: simObs,
+      }),
+    });
+    assert.equal(gtSimRes.status, 201);
+
+    const simEval = await (
+      await fetch(`${srv.baseUrl}/api/validation/evaluate?mode=DEMO`, {
+        method: 'POST',
+        headers: demoHeaders,
+        body: JSON.stringify({ split_by: 'site', dataset_source: 'SIMULATED' }),
+      })
+    ).json();
+    assert.equal(simEval.dataset_source, 'SIMULATED');
+    assert.equal(simEval.metrics_sufficient, true);
+    assert.ok(simEval.eval_size >= 10);
+    assert.ok(simEval.ece !== null, 'ECE must be computed when eval_size >= 10');
+    assert.ok(simEval.reliability_bins.length > 0);
+
+    // Verify REAL dashboard remains isolated from SIMULATED evaluations
+    const livePerf = await (await fetch(`${srv.baseUrl}/api/model-performance?mode=LIVE`, { headers: liveHeaders })).json();
+    assert.equal(livePerf.dataset_source, 'REAL');
+    assert.equal(livePerf.latest_evaluation.dataset_source, 'REAL');
+    assert.ok(livePerf.evaluation_history.every((r: { dataset_source: string }) => r.dataset_source === 'REAL'));
+  } finally {
+    await srv.stop();
+  }
+});

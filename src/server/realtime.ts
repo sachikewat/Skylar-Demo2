@@ -1,3 +1,4 @@
+import { presentAnalyticsText } from './analyticsPresentation.ts';
 import { WebSocketServer, WebSocket } from 'ws';
 import type { IncomingMessage, Server } from 'http';
 import type { DataMode } from '../types/index.ts';
@@ -181,7 +182,7 @@ class RealtimeHub {
       dataMode,
       payload,
       ts: new Date().toISOString(),
-    });
+    }, presentAnalyticsText);
     for (const client of this.dashboardWss.clients) {
       if (client.readyState === WebSocket.OPEN) {
         client.send(message);

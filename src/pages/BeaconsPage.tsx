@@ -22,8 +22,8 @@ export const BeaconsPage: React.FC = () => {
       apiFetch<{ beacons: Beacon[] }>('/api/beacons'),
       apiFetch<{ assets: Asset[] }>('/api/assets'),
     ]);
-    setBeacons(bRes.beacons);
-    setAssets(aRes.assets);
+    setBeacons(Array.isArray(bRes?.beacons) ? bRes.beacons : []);
+    setAssets(Array.isArray(aRes?.assets) ? aRes.assets : []);
   }, []);
 
   useEffect(() => {

@@ -88,12 +88,14 @@ export const GatewaysPage: React.FC = () => {
       apiFetch<{ gateways: Gateway[] }>('/api/gateways'),
       apiFetch<{ zones: Zone[] }>('/api/zones'),
     ]);
-    setGateways(gRes.gateways);
-    setZones(zRes.zones);
-    if (gRes.gateways.length > 0 && testTargetGw === 'GW-GAO-01') {
-      const exists = gRes.gateways.some((g) => g.gateway_id === 'GW-GAO-01');
+    const nextGateways = Array.isArray(gRes?.gateways) ? gRes.gateways : [];
+    const nextZones = Array.isArray(zRes?.zones) ? zRes.zones : [];
+    setGateways(nextGateways);
+    setZones(nextZones);
+    if (nextGateways.length > 0 && testTargetGw === 'GW-GAO-01') {
+      const exists = nextGateways.some((g) => g.gateway_id === 'GW-GAO-01');
       if (!exists) {
-        setTestTargetGw(gRes.gateways[0].gateway_id);
+        setTestTargetGw(nextGateways[0].gateway_id);
       }
     }
   }, [testTargetGw]);

@@ -100,10 +100,23 @@ class LiveGatewayManager {
     } catch {
       host = target.trim();
     }
-    const lower = host.toLowerCase();
-    if (lower === 'localhost' || lower.endsWith('.local')) return true;
-    if (/^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host)) return true;
-    const m172 = /^172\.(\d+)\./.exec(host);
+    const clean = host.replace(/^\[|\]$/g, '').toLowerCase();
+    if (!clean) return false;
+    if (clean === 'localhost' || clean === '0.0.0.0' || clean.endsWith('.local') || clean.endsWith('.internal')) return true;
+    if (
+      clean === '::1' ||
+      clean === '::' ||
+      clean.startsWith('fe80:') ||
+      clean.startsWith('fc00:') ||
+      clean.startsWith('fd')
+    ) {
+      return true;
+    }
+    // Block loopback, RFC1918 private ranges, and cloud metadata link-local 169.254.0.0/16
+    if (/^127\./.test(clean) || /^10\./.test(clean) || /^192\.168\./.test(clean) || /^169\.254\./.test(clean)) {
+      return true;
+    }
+    const m172 = /^172\.(\d+)\./.exec(clean);
     if (m172) {
       const second = Number(m172[1]);
       if (second >= 16 && second <= 31) return true;
@@ -152,10 +165,11 @@ class LiveGatewayManager {
             dataMode: 'LIVE',
           });
           createAlertWithCooldown({
-            alertType: 'Gateway Offline',
-            severity: 'Critical',
+            alertType: 'Gateway Disconnected',
+            severity: 'High',
             title: `Live Gateway Offline: ${gw.gateway_id}`,
             message: `No heartbeat received from ${gw.name} (${gw.gateway_id}) in ${Math.round(ageSec)} seconds.`,
+            triggerCondition: `Heartbeat silence >= ${effectiveOfflineSec}s`,
             gatewayId: gw.gateway_id,
             cooldownKey: `live_gw_offline:${gw.gateway_id}`,
             dataMode: 'LIVE',
@@ -178,13 +192,14 @@ class LiveGatewayManager {
           "UPDATE beacons SET status = 'Stale', signal_status = 'Stale' WHERE beacon_id = ? AND data_mode = 'LIVE'"
         ).run(b.beacon_id);
         db.prepare(
-          "UPDATE assets SET zone_confidence = MIN(zone_confidence, 0.35), uncertainty_reason = ? WHERE beacon_id = ? AND data_mode = 'LIVE'"
+          "UPDATE assets SET zone_confidence = MIN(zone_confidence, 0.35), confidence_category = 'Needs Check', uncertainty_reason = ? WHERE beacon_id = ? AND data_mode = 'LIVE'"
         ).run(`Stale beacon telemetry (${Math.round(ageSec)}s since last packet)`, b.beacon_id);
         createAlertWithCooldown({
           alertType: 'Stale Observations',
           severity: 'Medium',
           title: `Stale Beacon Data: ${b.beacon_id}`,
           message: `Beacon ${b.beacon_id} has not been observed for ${Math.round(ageSec)}s.`,
+          triggerCondition: `Packet age ${Math.round(ageSec)}s > staleThreshold ${globalStaleSec}s`,
           beaconId: b.beacon_id,
           cooldownKey: `live_beacon_stale:${b.beacon_id}`,
           dataMode: 'LIVE',
@@ -682,6 +697,17 @@ class LiveGatewayManager {
       eventType: 'MANUAL_DISCONNECT',
       status: 'OFFLINE',
       message: `Gateway ${gatewayId} manually disconnected by operator`,
+      dataMode: 'LIVE',
+    });
+    createAlertWithCooldown({
+      alertType: 'Gateway Disconnected',
+      severity: 'High',
+      title: `Gateway Disconnected: ${gatewayId}`,
+      message: `Gateway ${gatewayId} transitioned to OFFLINE while monitoring.`,
+      triggerCondition: `Gateway ${gatewayId} disconnected or connection closed`,
+      confidenceCategory: 'High',
+      gatewayId,
+      cooldownKey: `gw_offline:${gatewayId}`,
       dataMode: 'LIVE',
     });
     realtimeHub.broadcast('gateway:status', { gateway_id: gatewayId, status: 'OFFLINE' }, 'LIVE');

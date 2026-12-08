@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { presentAnalyticsText } from './src/server/analyticsPresentation.ts';
 import express from 'express';
 import http from 'http';
 import path from 'path';
@@ -15,10 +16,11 @@ import { gatewayApiService } from './src/server/gatewayApiService.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const DIST_DIR = path.resolve(process.cwd(), 'dist');
+const DIST_INDEX = path.join(DIST_DIR, 'index.html');
 const IS_PROD =
   process.env.NODE_ENV === 'production' ||
   process.env.npm_lifecycle_event === 'start' ||
-  (Boolean(process.env.K_SERVICE) && fs.existsSync(DIST_DIR));
+  (process.env.NODE_ENV !== 'development' && Boolean(process.env.K_SERVICE) && fs.existsSync(DIST_INDEX));
 
 async function bootstrap() {
   // Validate production secrets before initializing database or listening on sockets
@@ -29,6 +31,7 @@ async function bootstrap() {
   gatewayApiService.startPolling();
 
   const app = express();
+  app.set('json replacer', presentAnalyticsText);
   app.use(express.json({ limit: '2mb' }));
   app.use(express.urlencoded({ extended: true, limit: '2mb' }));
   app.use(express.text({ type: ['text/plain', 'application/ndjson', '*+json'], limit: '2mb' }));
@@ -40,6 +43,11 @@ async function bootstrap() {
 
   // Mount REST API
   app.use('/api', createApiRouter());
+
+  // Never let unmatched /api/* routes fall through to Vite/SPA HTML fallback
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found' });
+  });
 
   // Always return structured JSON on unexpected API errors instead of HTML
   app.use('/api', (err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
@@ -136,7 +144,7 @@ async function bootstrap() {
     }
   );
 
-  if (!IS_PROD) {
+  if (!IS_PROD || !fs.existsSync(DIST_INDEX)) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false },
@@ -145,8 +153,14 @@ async function bootstrap() {
     app.use(vite.middlewares);
   } else {
     app.use(express.static(DIST_DIR));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(DIST_DIR, 'index.html'));
+    app.get('*', (_req, res, next) => {
+      if (!fs.existsSync(DIST_INDEX)) {
+        res.status(503).send('Application build is in progress. Please retry in a moment.');
+        return;
+      }
+      res.sendFile(DIST_INDEX, (err) => {
+        if (err) next(err);
+      });
     });
   }
 

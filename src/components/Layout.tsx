@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   LayoutDashboard,
   MapPin,
@@ -11,13 +11,16 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   WifiOff,
-  User as UserIcon,
   LogOut,
-  Sun,
-  Moon,
   Bell,
+  AlertTriangle,
+  ChevronDown,
+  Menu,
+  Search,
+  X,
 } from 'lucide-react';
 import { useApp, type NavPageId } from '../context/AppContext.js';
+import { formatLocalTime } from '../lib/api.js';
 
 interface NavGroupItem {
   id: NavPageId;
@@ -28,9 +31,14 @@ interface NavGroupItem {
 }
 
 const NAV_ITEMS: NavGroupItem[] = [
-  { id: 'overview', match: ['overview'], label: 'Overview', icon: LayoutDashboard, section: 'Monitor' },
+  { id: 'overview', match: ['overview'], label: 'Dashboard', icon: LayoutDashboard, section: 'Workspace' },
   { id: 'live-tracking', match: ['live-tracking'], label: 'Live Tracking', icon: MapPin },
-  { id: 'anomalies', match: ['anomalies', 'eta', 'congestion'], label: 'Anomalies & ETA', icon: ShieldAlert },
+  {
+    id: 'anomalies',
+    match: ['anomalies', 'eta', 'congestion'],
+    label: 'Anomalies & AI',
+    icon: ShieldAlert,
+  },
   { id: 'gateways', match: ['gateways', 'gateway-api'], label: 'Gateways & API', icon: Router, section: 'Floor & Setup' },
   { id: 'assets', match: ['assets', 'beacons', 'zones', 'workflows'], label: 'Assets & Zones', icon: Package },
   { id: 'events', match: ['events', 'explorer', 'notifications'], label: 'History & Alerts', icon: History, section: 'Records & Admin' },
@@ -38,10 +46,36 @@ const NAV_ITEMS: NavGroupItem[] = [
   { id: 'settings', match: ['settings'], label: 'Settings', icon: Settings },
 ];
 
+interface SearchPageEntry {
+  id: NavPageId;
+  label: string;
+  section: string;
+  keywords: string;
+}
+
+const SEARCH_PAGES: SearchPageEntry[] = [
+  { id: 'overview', label: 'Warehouse Dashboard', section: 'Workspace', keywords: 'overview summary kpis home' },
+  { id: 'live-tracking', label: 'Live Tracking', section: 'Workspace', keywords: 'map floorplan rssi signal assets' },
+  { id: 'anomalies', label: 'Anomalies', section: 'Anomalies & AI', keywords: 'alerts outliers route deviations' },
+  { id: 'eta', label: 'Dispatch ETA', section: 'Anomalies & AI', keywords: 'sla predictions delivery time' },
+  { id: 'congestion', label: 'Congestion', section: 'Anomalies & AI', keywords: 'bottlenecks traffic dwell zones' },
+  { id: 'gateways', label: 'Gateways', section: 'Floor & Setup', keywords: 'antennas receivers ble hardware' },
+  { id: 'gateway-api', label: 'Gateway API', section: 'Floor & Setup', keywords: 'endpoints webhook ingest packets' },
+  { id: 'assets', label: 'Assets', section: 'Floor & Setup', keywords: 'carts pallets equipment inventory' },
+  { id: 'beacons', label: 'BLE Beacons', section: 'Floor & Setup', keywords: 'tags mac battery sensors' },
+  { id: 'zones', label: 'Zones', section: 'Floor & Setup', keywords: 'receiving storage dispatch areas' },
+  { id: 'workflows', label: 'Workflows', section: 'Floor & Setup', keywords: 'routes rules dwell thresholds' },
+  { id: 'events', label: 'Event History', section: 'Records & Admin', keywords: 'movements transitions log' },
+  { id: 'explorer', label: 'Data Explorer', section: 'Records & Admin', keywords: 'raw telemetry packets rssi imu' },
+  { id: 'notifications', label: 'Active Alerts', section: 'Records & Admin', keywords: 'warnings offline queue' },
+  { id: 'reports', label: 'Reports', section: 'Records & Admin', keywords: 'export csv pdf analytics' },
+  { id: 'settings', label: 'Settings', section: 'Records & Admin', keywords: 'account preferences simulator config' },
+];
+
 export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const {
-    theme,
-    toggleTheme,
+    dataMode,
+    requestModeSwitch,
     activePage,
     setActivePage,
     user,
@@ -49,181 +83,527 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     wsConnected,
     reconnectWs,
     openAlertsCount,
+    systemStatus,
   } = useApp();
 
   const [collapsed, setCollapsed] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [showAccountModal, setShowAccountModal] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const searchRef = useRef<HTMLDivElement>(null);
+  const accountMenuRef = useRef<HTMLDivElement>(null);
+  const mobileMenu = useRef<HTMLButtonElement>(null);
+  const drawerClose = useRef<HTMLButtonElement>(null);
 
-  return (
-    <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
-      {/* Top Navigation Bar */}
-      <header className="sticky top-0 z-30 h-14 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 flex items-center justify-between gap-4">
-        <div className="flex items-center gap-3 min-w-0">
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        if (searchOpen) setSearchOpen(false);
+        if (accountMenuOpen) setAccountMenuOpen(false);
+        if (mobileNavOpen) {
+          setMobileNavOpen(false);
+          mobileMenu.current?.focus();
+        }
+      }
+    };
+    const onPointerDown = (event: MouseEvent) => {
+      if (searchOpen && searchRef.current && !searchRef.current.contains(event.target as Node)) {
+        setSearchOpen(false);
+      }
+      if (accountMenuOpen && accountMenuRef.current && !accountMenuRef.current.contains(event.target as Node)) {
+        setAccountMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('mousedown', onPointerDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('mousedown', onPointerDown);
+    };
+  }, [mobileNavOpen, accountMenuOpen, searchOpen]);
+
+  useEffect(() => {
+    if (mobileNavOpen) drawerClose.current?.focus();
+  }, [mobileNavOpen]);
+
+  const trimmedQuery = searchQuery.trim().toLowerCase();
+  const filteredPages = trimmedQuery
+    ? SEARCH_PAGES.filter(
+        (p) =>
+          p.label.toLowerCase().includes(trimmedQuery) ||
+          p.section.toLowerCase().includes(trimmedQuery) ||
+          p.keywords.toLowerCase().includes(trimmedQuery),
+      )
+    : SEARCH_PAGES.slice(0, 6);
+
+  const badgeStatus = dataMode === 'DEMO' ? 'SIMULATED' : systemStatus?.system_status ?? 'Checking';
+  const badgeStyle =
+    badgeStatus === 'LIVE'
+      ? {
+          wrap: 'bg-emerald-50 border-emerald-200 text-emerald-700',
+          dot: 'bg-emerald-600',
+        }
+      : badgeStatus === 'DEGRADED'
+      ? {
+          wrap: 'bg-amber-50 border-amber-200 text-amber-800',
+          dot: 'bg-amber-600',
+        }
+      : badgeStatus === 'SIMULATED'
+      ? {
+          wrap: 'bg-[#FFF1E6] border-[#FED7AA] text-[#EA580C]',
+          dot: 'bg-[#EA580C]',
+        }
+      : badgeStatus === 'OFFLINE'
+      ? { wrap: 'bg-red-50 border-red-200 text-red-700', dot: 'bg-red-600' }
+      : { wrap: 'bg-slate-50 border-slate-200 text-slate-700', dot: 'bg-slate-500' }; 
+
+  const lastDataLabel = systemStatus?.last_data_utc
+    ? `Last data: ${formatLocalTime(systemStatus.last_data_utc)}`
+    : 'Last data: None received';
+
+  const initials = (user?.full_name || user?.username || 'OP')
+    .split(/\s+/)
+    .map((p) => p[0])
+    .join('')
+    .slice(0, 2)
+    .toUpperCase();
+
+  const navigateTo = (id: NavPageId) => {
+    setActivePage(id);
+    setMobileNavOpen(false);
+  };
+
+  const renderNavContent = (isCompact: boolean) => (
+    <>
+      <div className="flex flex-col min-h-0 flex-1">
+        {/* Brand Header */}
+        <div
+          className={`h-16 flex items-center border-b border-[var(--line-soft)] ${
+            isCompact ? 'px-2 justify-center' : 'px-4 justify-between gap-2'
+          }`}
+        >
           <button
-            onClick={() => setCollapsed((c) => !c)}
-            className="p-2 rounded-lg text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-            title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            type="button"
+            onClick={() => navigateTo('overview')}
+            aria-label="BLE Analytics home"
+            title="BLE Analytics"
+            className="flex items-center gap-2.5 min-w-0 text-left rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
           >
-            {collapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
-          </button>
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-7 h-7 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0 font-bold text-xs">
+            <div className="w-9 h-9 rounded-lg bg-[var(--brand-violet)] text-white flex items-center justify-center shrink-0 font-bold text-xs shadow-xs">
               BLE
             </div>
-            <span className="font-display font-semibold text-sm md:text-base text-slate-900 dark:text-slate-100 truncate">
-              BLE Asset Analytics
-            </span>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0">
-          {/* Live Gateway API Indicator */}
-          <div
-            title="Live Gateway REST API Mode"
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 whitespace-nowrap"
-          >
-            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-            <span>LIVE API</span>
-          </div>
-
-          {!wsConnected && (
-            <button
-              type="button"
-              onClick={reconnectWs}
-              title="Live update stream disconnected — click to reconnect"
-              className="inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1.5 rounded-lg border bg-red-50 dark:bg-red-950/50 border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-900/50 whitespace-nowrap"
-            >
-              <WifiOff className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Reconnect</span>
-            </button>
-          )}
-
-          {/* Alerts Trigger */}
-          <button
-            onClick={() => setActivePage('notifications')}
-            title="View active alerts"
-            className="relative inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap"
-          >
-            <Bell className="w-3.5 h-3.5 text-slate-600 dark:text-slate-300" />
-            <span className="hidden md:inline">Alerts</span>
-            {openAlertsCount > 0 && (
-              <span className="font-mono tabular-nums text-xs font-semibold text-red-700 dark:text-red-400">
-                ({openAlertsCount})
+            {!isCompact && (
+              <span className="font-display font-bold text-base text-slate-900 truncate">
+                BLE Analytics
               </span>
             )}
           </button>
-
-          {/* Theme Switcher */}
-          <button
-            onClick={toggleTheme}
-            title={theme === 'dark' ? 'Switch to Light Theme' : 'Switch to Dark Theme'}
-            className="inline-flex items-center justify-center p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors"
-          >
-            {theme === 'dark' ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-slate-600" />}
-          </button>
-
-          {/* User Profile & Sign Out */}
-          <button
-            onClick={() => setShowAccountModal(true)}
-            className="inline-flex items-center gap-2 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 whitespace-nowrap"
-          >
-            <UserIcon className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-            <span className="hidden sm:inline">{user ? user.full_name : 'Account'}</span>
-          </button>
-          <button
-            onClick={logout}
-            title="Sign out"
-            className="inline-flex items-center gap-1.5 p-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-red-50 dark:hover:bg-red-950/40 text-slate-700 dark:text-slate-200 hover:text-red-700 dark:hover:text-red-300 transition-colors"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-          </button>
+          {!isCompact && (
+            <button
+              type="button"
+              ref={mobileNavOpen ? drawerClose : undefined}
+              onClick={() => {
+                if (mobileNavOpen) {
+                  setMobileNavOpen(false);
+                  mobileMenu.current?.focus();
+                } else setCollapsed(true);
+              }}
+              className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-[#F4F6FA] transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+              aria-label={mobileNavOpen ? 'Close navigation menu' : 'Collapse sidebar'}
+              title={mobileNavOpen ? 'Close menu' : 'Collapse sidebar'}
+            >
+              {mobileNavOpen ? <X className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
+            </button>
+          )}
         </div>
-      </header>
 
-      <div className="flex-1 flex min-h-0">
-        {/* Collapsible Left Sidebar */}
+        {/* Navigation Links */}
+        <nav aria-label="Main navigation" className="flex-1 py-3 px-3 space-y-1 overflow-y-auto">
+          {isCompact && (
+            <button
+              type="button"
+              onClick={() => setCollapsed(false)}
+              className="w-full flex items-center justify-center py-2 mb-1 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-[#F4F6FA] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+              aria-label="Expand sidebar"
+              title="Expand sidebar"
+            >
+              <PanelLeftOpen className="w-4 h-4" />
+            </button>
+          )}
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const isActive = item.match.includes(activePage);
+            return (
+              <React.Fragment key={item.id}>
+                {!isCompact && item.section && (
+                  <div className="px-3 pt-3 pb-1 text-[11px] font-semibold tracking-wide text-slate-500">
+                    {item.section}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => navigateTo(item.id)}
+                  aria-current={isActive ? 'page' : undefined}
+                  aria-label={isCompact ? item.label : undefined}
+                  title={isCompact ? item.label : undefined}
+                  className={`w-full flex items-center justify-between gap-2.5 px-3.5 py-2 rounded-lg text-sm transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C] ${
+                    isActive
+                      ? 'bg-[#FFF1E6] text-[#EA580C] font-semibold ring-1 ring-inset ring-[#FED7AA]'
+                      : 'text-slate-600 font-medium hover:text-slate-900 hover:bg-[#F4F6FA]'
+                  }`}
+                >
+                  <span className="flex items-center gap-3 min-w-0">
+                    <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-[#EA580C]' : 'text-slate-500'}`} />
+                    {!isCompact && <span className="truncate">{item.label}</span>}
+                  </span>
+                </button>
+              </React.Fragment>
+            );
+          })}
+        </nav>
+      </div>
+
+      <div className="border-t border-[var(--line-soft)] p-3">
+        {!isCompact && user && <p className="mb-1 px-3 pt-1.5 text-xs font-medium text-slate-500">{user.role_name}</p>}
+        <button
+          type="button"
+          onClick={logout}
+          aria-label="Sign out"
+          title="Sign out"
+          className="w-full flex items-center justify-center sm:justify-start gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-medium text-slate-600 hover:text-slate-900 hover:bg-[#F4F6FA] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+        >
+          <LogOut className="w-4 h-4 shrink-0" />
+          {!isCompact && <span>Sign out</span>}
+        </button>
+      </div>
+    </>
+  );
+
+  return (
+    <div className="min-h-screen flex flex-col bg-[var(--canvas-lavender)] text-slate-900 relative overflow-x-clip">
+      <a href="#warehouse-content" className="sr-only focus:not-sr-only focus:absolute focus:left-3 focus:top-3 focus:z-50 focus:rounded-lg focus:bg-white focus:px-4 focus:py-2 focus:font-semibold focus:text-orange-950">Skip to main content</a>
+      {/* Persistent Watermark when SIMULATED / DEMO mode is active */}
+      {(dataMode === 'DEMO' || badgeStatus === 'SIMULATED') && (
+        <>
+          <div className="bg-amber-300 border-b border-amber-400 text-slate-950 px-4 py-1.5 text-xs font-bold tracking-wide flex flex-wrap items-center justify-between gap-2 z-40">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="truncate sm:whitespace-normal">
+                SIMULATED DATA — Demo simulator active. Metrics and alerts shown here do not reflect live hardware.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => requestModeSwitch('LIVE')}
+              className="px-2.5 py-1 rounded-lg bg-white text-slate-900 border border-amber-500/40 text-[11px] font-semibold hover:bg-amber-50 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900"
+            >
+              Switch to LIVE Mode
+            </button>
+          </div>
+          <div
+            aria-hidden="true"
+            className="pointer-events-none fixed inset-0 z-10 flex items-center justify-center overflow-hidden select-none opacity-[0.04]"
+          >
+            <span className="-rotate-24 text-6xl md:text-8xl font-black tracking-[0.2em] uppercase text-amber-700 whitespace-nowrap">
+              SIMULATED DATA
+            </span>
+          </div>
+        </>
+      )}
+
+      <div className="flex-1 flex min-h-0 relative z-20 min-w-0">
+        {/* Desktop Sidebar */}
         <aside
-          className={`bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 shrink-0 transition-all duration-200 flex flex-col ${
-            collapsed ? 'w-16' : 'w-56'
+          className={`sticky top-0 hidden h-dvh max-h-dvh self-start md:flex bg-[var(--navigation-surface)] text-slate-900 border-r border-[var(--line-soft)] shrink-0 motion-safe:transition-[width] duration-200 flex-col justify-between ${
+            collapsed ? 'w-20' : 'w-[220px]'
           }`}
         >
-          <nav className="flex-1 py-3 px-2.5 space-y-0.5 overflow-y-auto">
-            {NAV_ITEMS.map((item) => {
-              const Icon = item.icon;
-              const isActive = item.match.includes(activePage);
-              return (
-                <React.Fragment key={item.id}>
-                  {!collapsed && item.section && (
-                    <div className="px-3 pt-3.5 pb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-400 dark:text-slate-500">
-                      {item.section}
-                    </div>
-                  )}
-                  <button
-                    onClick={() => setActivePage(item.id)}
-                    title={collapsed ? item.label : undefined}
-                    className={`w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
-                      isActive
-                        ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100/70 dark:hover:bg-slate-800/70'
-                    }`}
-                  >
-                    <span className="flex items-center gap-3 min-w-0">
-                      <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-blue-600 dark:text-blue-400' : 'text-slate-500 dark:text-slate-400'}`} />
-                      {!collapsed && <span className="truncate">{item.label}</span>}
-                    </span>
-                    {!collapsed && item.id === 'events' && openAlertsCount > 0 && (
-                      <span className="px-1.5 py-0.5 text-[10px] font-mono font-semibold rounded-full bg-red-100 dark:bg-red-950 text-red-700 dark:text-red-300">
-                        {openAlertsCount}
-                      </span>
-                    )}
-                  </button>
-                </React.Fragment>
-              );
-            })}
-          </nav>
-
-          {!collapsed && (
-            <div className="p-3 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
-              <div className="flex items-center gap-2 font-medium text-slate-700 dark:text-slate-200">
-                <span className="w-2 h-2 rounded-full bg-emerald-500" />
-                <span>Live Gateway API</span>
-              </div>
-              <div className="mt-0.5 text-[11px]">
-                Real-time BLE API telemetry
-              </div>
-            </div>
-          )}
+          {renderNavContent(collapsed)}
         </aside>
 
-        {/* Main Content Viewport */}
-        <main className="flex-1 min-w-0 p-5 md:p-6 overflow-y-auto">
-          {children}
-        </main>
+        {/* Mobile Drawer Sidebar */}
+        {mobileNavOpen && (
+          <div className="fixed inset-0 z-50 md:hidden flex">
+            <div
+              className="fixed inset-0 bg-slate-900/40"
+              aria-hidden="true"
+              onClick={() => setMobileNavOpen(false)}
+            />
+            <aside id="mobile-navigation" className="relative w-64 max-w-[82vw] bg-[var(--navigation-surface)] text-slate-900 border-r border-[var(--line-soft)] flex flex-col justify-between z-10 h-full shadow-xl">
+              {renderNavContent(false)}
+            </aside>
+          </div>
+        )}
+
+        {/* Right Main Column */}
+        <div className="flex-1 flex flex-col min-w-0">
+          {/* Top Bar */}
+          <header className="sticky top-0 z-30 min-h-16 bg-white border-b border-[var(--line-soft)] px-3 sm:px-5 lg:px-7 py-2 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                ref={mobileMenu}
+                type="button"
+                aria-expanded={mobileNavOpen}
+                aria-controls={mobileNavOpen ? 'mobile-navigation' : undefined}
+                onClick={() => setMobileNavOpen(true)}
+                aria-label="Open navigation menu"
+                className="md:hidden inline-flex items-center justify-center w-9 h-9 rounded-xl border border-[#E1E6EF] bg-white text-slate-700 hover:bg-[#F6F7FB] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+              >
+                <Menu className="w-4 h-4" />
+              </button>
+              <div ref={searchRef} className="relative flex-1 sm:flex-initial w-full max-w-[280px] sm:w-64 md:w-72">
+                <Search
+                  className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute left-3 top-1/2 -translate-y-1/2"
+                  aria-hidden="true"
+                />
+                <input
+                  type="text"
+                  role="searchbox"
+                  value={searchQuery}
+                  onFocus={() => setSearchOpen(true)}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setSearchOpen(true);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && filteredPages.length > 0) {
+                      e.preventDefault();
+                      navigateTo(filteredPages[0].id);
+                      setSearchQuery('');
+                      setSearchOpen(false);
+                    }
+                  }}
+                  placeholder="Search pages, gateways, assets..."
+                  aria-label="Search workspace"
+                  className="w-full pl-8 pr-7 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 bg-[#F4F6FA] border border-[#E1E6EF] rounded-xl focus:bg-white focus:border-[#EA580C] focus:outline-none focus:ring-2 focus:ring-[#EA580C]/20 transition-colors"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setSearchOpen(true);
+                    }}
+                    aria-label="Clear search"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 p-0.5 rounded"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+
+                {searchOpen && (
+                  <div
+                    role="listbox"
+                    aria-label="Search results"
+                    className="absolute left-0 right-0 mt-1.5 rounded-xl border border-[#E1E6EF] bg-white shadow-lg py-1.5 z-50 max-h-72 overflow-y-auto"
+                  >
+                    {filteredPages.length === 0 ? (
+                      <div className="px-3 py-2 text-xs text-slate-500">No matching views found.</div>
+                    ) : (
+                      filteredPages.map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          role="option"
+                          aria-selected={activePage === item.id}
+                          onClick={() => {
+                            navigateTo(item.id);
+                            setSearchQuery('');
+                            setSearchOpen(false);
+                          }}
+                          className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors ${
+                            activePage === item.id
+                              ? 'bg-[#FFF1E6] text-[#EA580C] font-semibold'
+                              : 'text-slate-700 hover:bg-[#F4F6FA] hover:text-slate-900'
+                          }`}
+                        >
+                          <span className="truncate">{item.label}</span>
+                          <span className="text-[11px] text-slate-400 shrink-0">{item.section}</span>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2 min-w-0">
+              {/* Unified Device Status Indicator */}
+              <button
+                type="button"
+                onClick={() => setActivePage('gateways')}
+                title={`${systemStatus?.reason || 'Telemetry status'} · ${lastDataLabel}`}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-xl border whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C] ${badgeStyle.wrap}`}
+              >
+                <span className={`w-2 h-2 rounded-full shrink-0 ${badgeStyle.dot}`} aria-hidden="true" />
+                <span>{badgeStatus}</span>
+              </button>
+
+              {/* LIVE / DEMO Dropdown */}
+              <div className="relative">
+                <select
+                  aria-label="Telemetry data mode"
+                  value={dataMode}
+                  onChange={(e) => requestModeSwitch(e.target.value === 'DEMO' ? 'DEMO' : 'LIVE')}
+                  className={`appearance-none pl-3 pr-7 py-1.5 text-xs font-semibold rounded-xl border transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C] ${
+                    dataMode === 'DEMO'
+                      ? 'bg-[#FFF1E6] text-[#EA580C] border-[#FED7AA]'
+                      : 'bg-white border-[#E1E6EF] text-slate-700 hover:bg-[#F6F7FB]'
+                  }`}
+                >
+                  <option value="LIVE">Live mode</option>
+                  <option value="DEMO">Demo mode</option>
+                </select>
+                <ChevronDown className="w-3.5 h-3.5 text-slate-500 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" aria-hidden="true" />
+              </div>
+
+              {!wsConnected && (
+                <button
+                  type="button"
+                  onClick={reconnectWs}
+                  aria-label="Reconnect live update stream"
+                  title="Live update stream disconnected — click to reconnect"
+                  className="inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1.5 rounded-xl border bg-red-50 border-red-200 text-red-700 hover:bg-red-100 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+                >
+                  <WifiOff className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Reconnect</span>
+                </button>
+              )}
+
+              {/* Alerts Bell */}
+              <button
+                type="button"
+                onClick={() => setActivePage('notifications')}
+                aria-label={`View active alerts (${openAlertsCount} open)`}
+                title="View active alerts"
+                className="relative inline-flex items-center justify-center w-9 h-9 rounded-xl border border-[#E1E6EF] bg-white hover:bg-[#F6F7FB] text-slate-700 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+              >
+                <Bell className="w-4 h-4" />
+                {openAlertsCount > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-mono font-bold flex items-center justify-center">
+                    {openAlertsCount}
+                  </span>
+                )}
+              </button>
+
+              {/* Operator Menu Dropdown */}
+              <div className="relative" ref={accountMenuRef}>
+                <button
+                  type="button"
+                  aria-expanded={accountMenuOpen}
+                  aria-haspopup="menu"
+                  onClick={() => setAccountMenuOpen((o) => !o)}
+                  aria-label={`Account menu for ${user?.full_name || 'Operator'}`}
+                  title={user ? `${user.full_name} (${user.role_name})` : 'Account'}
+                  className="w-9 h-9 rounded-full bg-[#FFF1E6] text-[#EA580C] text-xs font-bold flex items-center justify-center ring-1 ring-[#FED7AA] hover:ring-[#EA580C] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C] transition-all shrink-0"
+                >
+                  {initials}
+                </button>
+
+                {accountMenuOpen && user && (
+                  <div
+                    role="menu"
+                    className="absolute right-0 mt-2 w-56 rounded-xl border border-[#E1E6EF] bg-white shadow-lg py-1.5 z-50 text-xs"
+                  >
+                    <div className="px-3 py-2 border-b border-[#F1F4F9]">
+                      <div className="font-semibold text-slate-900 truncate">{user.full_name}</div>
+                      <div className="text-slate-500 truncate">{user.role_name} · @{user.username}</div>
+                    </div>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        setShowAccountModal(true);
+                      }}
+                      className="w-full text-left px-3 py-2 text-slate-700 hover:bg-[#F4F6FA] hover:text-slate-900"
+                    >
+                      Session details
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        navigateTo('settings');
+                      }}
+                      className="w-full text-left px-3 py-2 text-slate-700 hover:bg-[#F4F6FA] hover:text-slate-900"
+                    >
+                      Settings
+                    </button>
+                    <div className="my-1 border-t border-[#F1F4F9]" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        logout();
+                      }}
+                      className="w-full text-left px-3 py-2 text-red-600 hover:bg-red-50 font-medium"
+                    >
+                      Sign out
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </header>
+
+          {/* Main Content Viewport */}
+          <main id="warehouse-content" tabIndex={-1} className="mx-auto w-full max-w-[1540px] flex-1 min-w-0 space-y-5 px-3 py-5 sm:px-5 lg:px-7 lg:py-7">
+            {activePage !== 'overview' && dataMode === 'LIVE' && (badgeStatus === 'OFFLINE' || badgeStatus === 'DEGRADED') && systemStatus && (
+              <div
+                className={`rounded-2xl border px-4 py-3 text-xs flex flex-wrap items-center justify-between gap-2 bg-white shadow-xs ${
+                  badgeStatus === 'OFFLINE'
+                    ? 'border-red-200 text-red-800'
+                    : 'border-amber-200 text-amber-800'
+                }`}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>
+                    <strong>Telemetry {badgeStatus}:</strong> {systemStatus.reason} ({lastDataLabel})
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActivePage('gateways')}
+                  className="underline font-semibold hover:opacity-80 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C] rounded"
+                >
+                  Check Gateways &amp; Antennas
+                </button>
+              </div>
+            )}
+
+            {children}
+          </main>
+        </div>
       </div>
 
       {/* Active Operator Session Details Modal */}
       {showAccountModal && user && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 dark:bg-black/70 p-4">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-lg max-w-md w-full p-6 space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
+          <div className="bg-white border border-[#E1E6EF] rounded-2xl shadow-lg max-w-md w-full p-6 space-y-4">
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">Active Operator Session</h3>
+              <h3 className="text-base font-semibold text-slate-900">Active Operator Session</h3>
               <button
                 onClick={() => setShowAccountModal(false)}
-                className="text-xs text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100"
+                className="text-xs text-slate-500 hover:text-slate-900"
               >
                 Close
               </button>
             </div>
 
-            <div className="p-3.5 bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-lg text-xs space-y-1.5">
-              <div className="font-semibold text-sm text-slate-900 dark:text-slate-100">{user.full_name}</div>
-              <div className="text-slate-600 dark:text-slate-300 font-mono">
+            <div className="p-3.5 bg-[#F4F6FA] border border-[#E1E6EF] rounded-xl text-xs space-y-1.5">
+              <div className="font-semibold text-sm text-slate-900">{user.full_name}</div>
+              <div className="text-slate-600 font-mono">
                 @{user.username} · {user.email}
               </div>
-              <div className="text-slate-700 dark:text-slate-200">
-                Role: <span className="font-semibold text-blue-700 dark:text-blue-400">{user.role_name}</span>
+              <div className="text-slate-700">
+                Role: <span className="font-semibold text-[#EA580C]">{user.role_name}</span>
               </div>
-              <div className="text-slate-500 dark:text-slate-400 pt-1">
+              <div className="text-slate-500 pt-1">
                 Permissions: {user.permissions.join(', ')}
               </div>
             </div>
@@ -232,7 +612,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
               <button
                 type="button"
                 onClick={() => setShowAccountModal(false)}
-                className="px-4 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg"
+                className="px-4 py-2 text-xs font-medium bg-[#F4F6FA] text-slate-700 hover:bg-[#E1E6EF] rounded-xl"
               >
                 Keep Working
               </button>
@@ -242,7 +622,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                   setShowAccountModal(false);
                   logout();
                 }}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-red-600 hover:bg-red-700 rounded-lg"
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-red-600 hover:bg-red-700 rounded-xl"
               >
                 <LogOut className="w-3.5 h-3.5" /> Sign Out & Switch Account
               </button>

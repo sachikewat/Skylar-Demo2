@@ -43,7 +43,7 @@ export const ExplorerPage: React.FC = () => {
         <div>
           <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">Data Explorer</h1>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            Technical telemetry workbench inspecting raw BLE packets from the live API, normalized events, and AI model outputs.
+            Technical telemetry workbench inspecting raw BLE packets from the live API, normalized events, and analytics results.
           </p>
         </div>
         <button
@@ -201,7 +201,6 @@ export const ExplorerPage: React.FC = () => {
                       <th className="py-2 px-3 text-right">Anomaly Score</th>
                       <th className="py-2 px-3 text-right">ETA (sec)</th>
                       <th className="py-2 px-3">Delay Risk</th>
-                      <th className="py-2 px-3">Model</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-slate-700 dark:text-slate-300">
@@ -220,7 +219,6 @@ export const ExplorerPage: React.FC = () => {
                               : '—'}
                           </td>
                           <td className="py-2 px-3">{String(inf.delay_risk || '—')}</td>
-                          <td className="py-2 px-3 text-slate-500 dark:text-slate-400">{String(inf.model_version || 'markov-seq-v1.2')}</td>
                         </tr>
                       );
                     })}

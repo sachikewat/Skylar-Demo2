@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { Info } from 'lucide-react';
+import { AlertTriangle, Info, SlidersHorizontal } from 'lucide-react';
 import { apiFetch, formatDuration } from '../lib/api.js';
 import { useApp } from '../context/AppContext.js';
 import { InteractiveBarChart } from '../components/Charts.js';
@@ -16,15 +16,31 @@ interface UtilizationItem {
   recommendation: string;
 }
 
+interface CongestionConfigSummary {
+  enabled: boolean;
+  modelStatus: string;
+  lookbackMinutes: number;
+  moderateOccupancy: number;
+  highOccupancy: number;
+  criticalOccupancy: number;
+  criticalForecast10m: number;
+}
+
 export const CongestionPage: React.FC = () => {
-  const { dataMode, refreshTick } = useApp();
+  const { dataMode, refreshTick, openSettingsTab } = useApp();
   const [current, setCurrent] = useState<CongestionPrediction[]>([]);
   const [utilization, setUtilization] = useState<UtilizationItem[]>([]);
+  const [config, setConfig] = useState<CongestionConfigSummary | null>(null);
 
   const load = useCallback(async () => {
-    const res = await apiFetch<{ current: CongestionPrediction[]; utilization: UtilizationItem[] }>('/api/congestion');
+    const res = await apiFetch<{
+      current: CongestionPrediction[];
+      utilization: UtilizationItem[];
+      config?: CongestionConfigSummary;
+    }>('/api/congestion');
     setCurrent(res.current);
     setUtilization(res.utilization);
+    setConfig(res.config || null);
   }, []);
 
   useEffect(() => {
@@ -33,58 +49,106 @@ export const CongestionPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">Congestion Analytics & Utilization</h1>
-        <p className="text-sm text-slate-500 dark:text-slate-400">
-          Zone occupancy, arrival/departure flow rates, near-term congestion forecasts, and modular asset utilization insights ({dataMode} DATA).
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-xl font-bold text-slate-900">Congestion Analytics &amp; Utilization</h1>
+            {config && (
+              <StatusLabel label={config.enabled ? config.modelStatus : 'Paused'} />
+            )}
+          </div>
+          <p className="text-sm text-slate-500">
+            Zone occupancy, arrival/departure flow rates ({config?.lookbackMinutes ?? 15}m window), near-term congestion forecasts, and modular asset utilization insights ({dataMode} DATA).
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => openSettingsTab('ai')}
+          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#C2410C] bg-[#FFF1E6] hover:bg-[#FFEDD5] border border-[#FED7AA] rounded-xl transition-colors shrink-0"
+        >
+          <SlidersHorizontal className="w-3.5 h-3.5" />
+          <span>Configure Forecaster</span>
+        </button>
       </div>
 
-      <div className="bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-900/60 rounded-xl p-3.5 flex items-start gap-2.5 text-xs text-slate-700 dark:text-slate-300">
-        <Info className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+      {config && !config.enabled && (
+        <div className="bg-white border border-amber-300 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-semibold text-slate-900">Zone Congestion Forecaster is paused</div>
+              <div className="text-slate-600 mt-0.5">
+                Showing last recorded snapshots. Re-enable Zone Congestion in Settings to resume live forecasting.
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => openSettingsTab('ai')}
+            className="px-3 py-1.5 font-semibold bg-[#EA580C] hover:bg-[#C2410C] text-white rounded-lg shrink-0"
+          >
+            Enable in Settings
+          </button>
+        </div>
+      )}
+
+      <div className="bg-white border border-[#FED7AA] rounded-xl p-3.5 flex items-start gap-2.5 text-xs text-slate-700">
+        <Info className="w-4 h-4 text-[#EA580C] shrink-0 mt-0.5" />
         <span>
-          <strong className="text-slate-900 dark:text-slate-100">P1 Experimental Forecast Disclaimer:</strong>{' '}
-          Near-term congestion forecasts are marked as experimental queue estimates until sufficient historical shift data is collected.
+          <strong className="text-slate-900">
+            {config?.modelStatus === 'Active' ? 'Validated Forecast:' : 'Experimental Forecast Notice:'}
+          </strong>{' '}
+          Forecasts use recent zone activity and incorporate past activity when enough history is available.
         </span>
       </div>
 
       {/* Zone Congestion Cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
         {current.map((c) => (
-          <div key={c.zone_id} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 shadow-xs space-y-3">
+          <div key={c.zone_id} className="bg-white border border-[#E1E6EF] rounded-2xl p-5 shadow-xs space-y-3">
             <div className="flex items-center justify-between">
               <div>
-                <div className="text-xs font-mono text-slate-500 dark:text-slate-400">{c.zone_code}</div>
-                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">{c.zone_name}</h2>
+                <div className="text-xs font-mono text-slate-500">{c.zone_code}</div>
+                <h2 className="text-base font-bold text-slate-900">{c.zone_name}</h2>
               </div>
               <StatusLabel label={c.congestion_risk} />
             </div>
 
-            <div className="grid grid-cols-2 gap-3 text-xs bg-slate-50 dark:bg-slate-800/60 p-3 rounded-lg">
+            <div className="grid grid-cols-2 gap-3 text-xs bg-[#FFF7ED] p-3 rounded-xl border border-[#FED7AA]/50">
               <div>
-                <div className="text-slate-500 dark:text-slate-400">Occupancy</div>
-                <div className="text-lg font-mono tabular-nums font-bold text-slate-900 dark:text-slate-100">{c.occupancy_count} assets</div>
+                <div className="text-slate-500">Occupancy</div>
+                <div className="text-lg font-mono tabular-nums font-bold text-slate-900">{c.occupancy_count} assets</div>
               </div>
               <div>
-                <div className="text-slate-500 dark:text-slate-400">Avg Dwell</div>
-                <div className="text-lg font-mono tabular-nums font-bold text-slate-900 dark:text-slate-100">{formatDuration(c.avg_dwell_sec)}</div>
+                <div className="text-slate-500">Avg Dwell</div>
+                <div className="text-lg font-mono tabular-nums font-bold text-slate-900">{formatDuration(c.avg_dwell_sec)}</div>
               </div>
               <div>
-                <div className="text-slate-500 dark:text-slate-400">Arrival Rate</div>
-                <div className="font-mono tabular-nums text-slate-800 dark:text-slate-200">{c.arrival_rate_per_hr} / hr</div>
+                <div className="text-slate-500">Arrival Rate</div>
+                <div className="font-mono tabular-nums text-slate-800">{c.arrival_rate_per_hr} / hr</div>
               </div>
               <div>
-                <div className="text-slate-500 dark:text-slate-400">Departure Rate</div>
-                <div className="font-mono tabular-nums text-slate-800 dark:text-slate-200">{c.departure_rate_per_hr} / hr</div>
+                <div className="text-slate-500">Departure Rate</div>
+                <div className="font-mono tabular-nums text-slate-800">{c.departure_rate_per_hr} / hr</div>
               </div>
             </div>
 
             <div className="text-xs space-y-1">
               <div className="flex justify-between">
-                <span className="text-slate-500 dark:text-slate-400">5m / 10m Forecast ({c.is_simulated_forecast ? 'Simulated' : 'Experimental'}):</span>
-                <span className="font-mono tabular-nums font-semibold text-blue-700 dark:text-blue-400">{c.forecast_5m_count} → {c.forecast_10m_count} assets</span>
+                <span className="text-slate-500">
+                  5m / 10m Forecast ({c.is_simulated_forecast ? 'Simulated' : config?.modelStatus || 'Experimental'}):
+                </span>
+                <span className="font-mono tabular-nums font-semibold text-[#C2410C]">{c.forecast_5m_count} → {c.forecast_10m_count} assets</span>
               </div>
-              <div className="text-slate-600 dark:text-slate-400 truncate">
+              <div className="text-slate-600">
+                {(c.historical_days ?? 0) >= 3
+                  ? 'Uses recent activity and history from ' + c.historical_days + ' comparable days'
+                  : (c.historical_windows ?? 0) >= 4
+                    ? 'Uses recent activity and ' + c.historical_windows + ' earlier periods this shift'
+                    : 'Uses recent activity while more history is collected'}
+              </div>
+              <div className="text-slate-600 truncate">
                 Contributing: {c.contributing_assets.length ? c.contributing_assets.join(', ') : 'None'}
               </div>
             </div>
@@ -93,14 +157,14 @@ export const CongestionPage: React.FC = () => {
       </div>
 
       {/* Congestion Bar Comparison */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 shadow-xs">
-        <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 mb-3">Current Occupancy vs 10-Minute Forecast</h2>
+      <div className="bg-white border border-[#E1E6EF] rounded-2xl p-5 shadow-xs">
+        <h2 className="text-sm font-semibold text-slate-900 mb-3">Current Occupancy vs 10-Minute Forecast</h2>
         <InteractiveBarChart
           data={current.map((c) => ({
             label: c.zone_name || c.zone_code || 'Zone',
             value: c.occupancy_count,
             secondaryValue: c.forecast_10m_count,
-            color: c.congestion_risk === 'Critical' || c.congestion_risk === 'High' ? '#dc2626' : '#2563eb',
+            color: c.congestion_risk === 'Critical' || c.congestion_risk === 'High' ? '#dc2626' : '#ea580c',
           }))}
           primaryLabel="Current"
           secondaryLabel="10m Forecast"
@@ -108,15 +172,15 @@ export const CongestionPage: React.FC = () => {
       </div>
 
       {/* P1 Modular Asset Utilization & Redeployment */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xs overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Asset Utilization & Redeployment Advisory (P1 Modular)</h2>
-          <span className="text-xs text-slate-500 dark:text-slate-400">Heuristic turnaround optimization</span>
+      <div className="bg-white border border-[#E1E6EF] rounded-2xl shadow-xs overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-[#E1E6EF] flex items-center justify-between">
+          <h2 className="text-sm font-semibold text-slate-900">Asset Utilization &amp; Redeployment Advisory</h2>
+          <span className="text-xs text-slate-500">Heuristic turnaround optimization</span>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
-              <tr className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 font-medium">
+              <tr className="bg-slate-50 border-b border-[#E1E6EF] text-slate-500 font-medium">
                 <th className="py-2.5 px-4">Asset ID</th>
                 <th className="py-2.5 px-3">Name</th>
                 <th className="py-2.5 px-3">Current Zone</th>
@@ -126,18 +190,18 @@ export const CongestionPage: React.FC = () => {
                 <th className="py-2.5 px-4">Recommendation</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+            <tbody className="divide-y divide-slate-100">
               {utilization.map((u) => (
-                <tr key={u.asset_id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                  <td className="py-2.5 px-4 font-mono font-semibold text-blue-700 dark:text-blue-400">{u.asset_id}</td>
-                  <td className="py-2.5 px-3 text-slate-900 dark:text-slate-100">{u.name}</td>
-                  <td className="py-2.5 px-3 text-slate-700 dark:text-slate-300">{u.current_zone}</td>
-                  <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200">{u.transitions}</td>
-                  <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200">{formatDuration(u.current_dwell_sec)}</td>
+                <tr key={u.asset_id} className="hover:bg-[#FFF7ED]">
+                  <td className="py-2.5 px-4 font-mono font-semibold text-[#C2410C]">{u.asset_id}</td>
+                  <td className="py-2.5 px-3 text-slate-900">{u.name}</td>
+                  <td className="py-2.5 px-3 text-slate-700">{u.current_zone}</td>
+                  <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-800">{u.transitions}</td>
+                  <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-800">{formatDuration(u.current_dwell_sec)}</td>
                   <td className="py-2.5 px-3">
                     <StatusLabel label={u.utilization_status === 'Idle / Bottlenecked' ? 'Warning' : 'Normal'} />
                   </td>
-                  <td className="py-2.5 px-4 text-slate-600 dark:text-slate-400">{u.recommendation}</td>
+                  <td className="py-2.5 px-4 text-slate-600">{u.recommendation}</td>
                 </tr>
               ))}
             </tbody>

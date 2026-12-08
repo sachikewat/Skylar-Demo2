@@ -1,3 +1,4 @@
+import { countCompletedCycles, learnZoneFlow } from './forecastHistory.ts';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import {
   db,
@@ -13,7 +14,24 @@ import {
   isKnownDefaultPassword,
 } from './db.ts';
 import { hashPassword, verifyPassword, signToken, verifyToken, encryptCredential, type JwtPayload } from './crypto.ts';
-import { processObservation, recordRejectedPacket, touchLiveGatewayHeartbeat, updateCongestionSnapshot, logGatewayEvent } from './analytics.ts';
+import {
+  processObservation,
+  recordRejectedPacket,
+  touchLiveGatewayHeartbeat,
+  updateCongestionSnapshot,
+  recomputeAllEtaPredictions,
+  getSetting,
+  logGatewayEvent,
+  normalizeSeverity,
+} from './analytics.ts';
+import { getMarkovModelSummary, initializeMarkovModel, rebuildMarkovFromHistory } from './markov.ts';
+import { getOnboardingStatus, getSystemStatusSummary } from './statusService.ts';
+import {
+  createGroundTruthSession,
+  getModelPerformanceDashboard,
+  type SplitStrategy,
+} from './validation.ts';
+import { demoSimulator } from './simulator.ts';
 import { normalizeGaoIngestion, normalizeHardwareId } from './gaoAdapter.ts';
 import { authorizeLiveGatewayIngest, extractIngestCredentialsFromExpress } from './ingestAuth.ts';
 import { liveManager } from './liveManager.ts';
@@ -44,8 +62,10 @@ interface AuthedRequest extends Request {
   user?: JwtPayload;
 }
 
-function getDataMode(_req: Request): DataMode {
-  return 'LIVE';
+function getDataMode(req: Request): DataMode {
+  const q = typeof req.query.mode === 'string' ? req.query.mode.toUpperCase() : '';
+  const h = typeof req.headers['x-data-mode'] === 'string' ? req.headers['x-data-mode'].toUpperCase() : '';
+  return q === 'DEMO' || h === 'DEMO' ? 'DEMO' : 'LIVE';
 }
 
 function logAudit(params: {
@@ -122,9 +142,19 @@ export function createApiRouter() {
           .get(decoded.userId) as Record<string, unknown> | undefined;
         if (userRow) {
           const { permissions_json: _pj, ...safeUser } = userRow;
+          const permissions = JSON.parse(String(_pj)) as string[];
+          const refreshedToken = signToken(
+            {
+              userId: Number(userRow.id),
+              username: String(userRow.username),
+              roleName: String(userRow.role_name),
+              permissions,
+            },
+            Boolean(decoded.rememberMe)
+          );
           return res.json({
-            user: { ...safeUser, permissions: JSON.parse(String(_pj)), is_active: Boolean(userRow.is_active) },
-            token,
+            user: { ...safeUser, permissions, is_active: Boolean(userRow.is_active) },
+            token: refreshedToken,
           });
         }
       }
@@ -140,7 +170,7 @@ export function createApiRouter() {
       return res.status(429).json({ error: 'Too many login attempts. Please wait a few minutes and try again.' });
     }
 
-    const { username, password } = req.body || {};
+    const { username, password, rememberMe } = req.body || {};
     if (!username || !password) {
       return res.status(400).json({ error: 'Username and password are required' });
     }
@@ -148,7 +178,7 @@ export function createApiRouter() {
       .prepare(
         `SELECT u.*, r.name as role_name, r.permissions_json
          FROM users u JOIN roles r ON r.id = u.role_id
-         WHERE (u.username = ? OR u.email = ?) AND u.is_active = 1`
+         WHERE (LOWER(u.username) = LOWER(?) OR LOWER(u.email) = LOWER(?)) AND u.is_active = 1`
       )
       .get(String(username).trim(), String(username).trim()) as Record<string, unknown> | undefined;
 
@@ -163,12 +193,15 @@ export function createApiRouter() {
     const now = new Date().toISOString();
     db.prepare('UPDATE users SET last_login_at = ? WHERE id = ?').run(now, row.id);
     const permissions = JSON.parse(String(row.permissions_json)) as string[];
-    const token = signToken({
-      userId: Number(row.id),
-      username: String(row.username),
-      roleName: String(row.role_name),
-      permissions,
-    });
+    const token = signToken(
+      {
+        userId: Number(row.id),
+        username: String(row.username),
+        roleName: String(row.role_name),
+        permissions,
+      },
+      Boolean(rememberMe)
+    );
 
     logAudit({
       user: {
@@ -246,12 +279,15 @@ export function createApiRouter() {
 
     const userId = Number(insertRes.lastInsertRowid);
     const permissions = JSON.parse(adminRole.permissions_json) as string[];
-    const token = signToken({
-      userId,
-      username,
-      roleName: adminRole.name,
-      permissions,
-    });
+    const token = signToken(
+      {
+        userId,
+        username,
+        roleName: adminRole.name,
+        permissions,
+      },
+      body.rememberMe !== false
+    );
 
     logAudit({
       user: { userId, username, roleName: adminRole.name, permissions },
@@ -325,12 +361,15 @@ export function createApiRouter() {
 
     const userId = Number(insertRes.lastInsertRowid);
     const permissions = JSON.parse(viewerRole.permissions_json) as string[];
-    const token = signToken({
-      userId,
-      username,
-      roleName: viewerRole.name,
-      permissions,
-    });
+    const token = signToken(
+      {
+        userId,
+        username,
+        roleName: viewerRole.name,
+        permissions,
+      },
+      body.rememberMe !== false
+    );
 
     logAudit({
       user: { userId, username, roleName: viewerRole.name, permissions },
@@ -641,6 +680,15 @@ export function createApiRouter() {
       anomalous: assets.filter((a) => a.anomaly_status === 'Anomaly' || a.anomaly_status === 'Critical').length,
     };
 
+    const systemStatus = getSystemStatusSummary(mode);
+    const onboarding = getOnboardingStatus(mode);
+    const markovSummary = initializeMarkovModel(mode);
+    const observationCount = (
+      db
+        .prepare('SELECT COUNT(*) as c FROM raw_ble_observations WHERE data_mode = ? AND is_duplicate = 0')
+        .get(mode) as { c: number }
+    ).c;
+
     res.json({
       dataMode: mode,
       kpis,
@@ -654,12 +702,230 @@ export function createApiRouter() {
       recentObservations,
       recentActivity: recentEvents,
       movementTimeline: moves,
-      alerts,
-      openAnomalies,
+      alerts: (alerts as Array<Record<string, unknown>>).map((a) => ({
+        ...a,
+        severity: normalizeSeverity(String(a.severity || 'Low')),
+      })),
+      openAnomalies: openAnomalies.map((a) => ({
+        ...a,
+        severity: normalizeSeverity(String(a.severity || 'Medium')),
+      })),
+      observationCount,
+      systemStatus,
+      onboarding,
+      markovSummary,
       dataSufficiency: gatewayApiService.getDataSufficiencyReport(mode),
       gatewayApiEndpoints: gatewayApiService.getAllEndpointStatuses(),
-      simulator: null,
+      simulator: mode === 'DEMO' ? demoSimulator.getState() : null,
     });
+  });
+
+  // ---------------- SYSTEM STATUS, ONBOARDING, WMS/ASN, MARKOV & MODEL PERFORMANCE ----------------
+  router.get('/system/status', (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    res.json(getSystemStatusSummary(mode));
+  });
+
+  router.get('/onboarding/status', (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    res.json(getOnboardingStatus(mode));
+  });
+
+  router.get('/wms/asn', (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const imports = db
+      .prepare('SELECT * FROM wms_asn_imports WHERE data_mode = ? ORDER BY imported_at_utc DESC, id DESC LIMIT 100')
+      .all(mode);
+    res.json({ imports });
+  });
+
+  router.post('/wms/import', requirePermission('write:assets'), (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const body = req.body || {};
+    const format = String(body.format || 'JSON').toUpperCase() === 'CSV' ? 'CSV' : 'JSON';
+    const now = new Date().toISOString();
+
+    interface AsnRowInput {
+      asn_number?: string;
+      asset_id: string;
+      asset_name?: string;
+      asset_type?: string;
+      beacon_id?: string | null;
+      expected_zone?: string | null;
+      workflow_name?: string | null;
+    }
+
+    let rows: AsnRowInput[] = [];
+    try {
+      if (format === 'CSV' && typeof body.csv === 'string') {
+        const lines = body.csv
+          .split(/\r?\n/)
+          .map((l: string) => l.trim())
+          .filter(Boolean);
+        if (lines.length < 2) {
+          return res.status(400).json({ error: 'CSV must include header row and at least one ASN asset row.' });
+        }
+        const headers = lines[0].split(',').map((h: string) => h.trim().toLowerCase());
+        for (let i = 1; i < lines.length; i += 1) {
+          const cols = lines[i].split(',').map((c: string) => c.trim());
+          const obj: Record<string, string> = {};
+          headers.forEach((h: string, idx: number) => {
+            obj[h] = cols[idx] || '';
+          });
+          if (obj.asset_id) {
+            rows.push({
+              asn_number: obj.asn_number || `ASN-${Date.now().toString().slice(-6)}`,
+              asset_id: obj.asset_id,
+              asset_name: obj.asset_name || obj.name || obj.asset_id,
+              asset_type: obj.asset_type || 'Material Cart',
+              beacon_id: obj.beacon_id || null,
+              expected_zone: obj.expected_zone || 'Receiving',
+              workflow_name: obj.workflow_name || 'Standard Fulfillment Flow',
+            });
+          }
+        }
+      } else if (Array.isArray(body.records)) {
+        rows = body.records;
+      } else if (body.asset_id) {
+        rows = [body];
+      }
+    } catch {
+      return res.status(400).json({ error: 'Failed to parse WMS/ASN payload.' });
+    }
+
+    const validRows = rows.filter((r) => typeof r.asset_id === 'string' && r.asset_id.trim().length > 0);
+    if (validRows.length === 0) {
+      return res.status(400).json({ error: 'At least one ASN record with a non-empty asset_id is required.' });
+    }
+
+    const defaultWf = db
+      .prepare('SELECT id FROM workflows WHERE data_mode = ? ORDER BY id ASC LIMIT 1')
+      .get(mode) as { id: number } | undefined;
+
+    const tx = db.transaction(() => {
+      const insAsn = db.prepare(`
+        INSERT INTO wms_asn_imports (asn_number, asset_id, asset_name, asset_type, beacon_id, expected_zone, workflow_name, status, source_format, imported_by, data_mode, imported_at_utc)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'Imported', ?, ?, ?, ?)
+      `);
+      const insBeacon = db.prepare(`
+        INSERT OR IGNORE INTO beacons (beacon_id, device_model, status, signal_status, data_mode, created_at)
+        VALUES (?, 'BLE-IMU-Tag v2', 'Active', 'No Signal', ?, ?)
+      `);
+      const upsertAsset = db.prepare(`
+        INSERT INTO assets (asset_id, name, asset_type, beacon_id, workflow_id, workflow_status, zone_confidence, confidence_category, movement_status, anomaly_status, anomaly_score, data_mode, created_at)
+        VALUES (?, ?, ?, ?, ?, 'Idle', 0, 'Needs Check', 'Unknown', 'Normal', 0, ?, ?)
+        ON CONFLICT(asset_id, data_mode) DO UPDATE SET
+          name = excluded.name,
+          asset_type = excluded.asset_type,
+          beacon_id = COALESCE(excluded.beacon_id, assets.beacon_id)
+      `);
+
+      for (const r of validRows) {
+        const cleanAssetId = String(r.asset_id).trim();
+        const cleanName = String(r.asset_name || cleanAssetId).trim();
+        const cleanType = String(r.asset_type || 'Material Cart').trim();
+        const cleanBeacon = r.beacon_id ? normalizeHardwareId(String(r.beacon_id)) : null;
+        const asnNum = String(r.asn_number || `ASN-${Date.now().toString().slice(-6)}`).trim();
+
+        if (cleanBeacon) {
+          insBeacon.run(cleanBeacon, mode, now);
+        }
+        upsertAsset.run(cleanAssetId, cleanName, cleanType, cleanBeacon, defaultWf?.id ?? null, mode, now);
+        insAsn.run(
+          asnNum,
+          cleanAssetId,
+          cleanName,
+          cleanType,
+          cleanBeacon,
+          r.expected_zone || 'Receiving',
+          r.workflow_name || 'Standard Fulfillment Flow',
+          format,
+          req.user?.username || 'system',
+          mode,
+          now
+        );
+      }
+    });
+
+    tx();
+    logAudit({
+      user: req.user,
+      action: 'WMS_ASN_IMPORT',
+      resourceType: 'wms_asn',
+      details: { count: validRows.length, format },
+      ip: req.ip,
+      dataMode: mode,
+    });
+    res.status(201).json({ imported: validRows.length, onboarding: getOnboardingStatus(mode) });
+  });
+
+  router.get('/markov/status', (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    res.json(initializeMarkovModel(mode));
+  });
+
+  router.post('/markov/rebuild', requirePermission('write:settings'), (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const rebuilt = rebuildMarkovFromHistory(mode);
+    logAudit({ user: req.user, action: 'REBUILD_MARKOV', resourceType: 'markov', details: { total_transitions: rebuilt.total_transitions }, ip: req.ip, dataMode: mode });
+    res.json(rebuilt);
+  });
+
+  router.get('/model-performance', (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    res.json(getModelPerformanceDashboard(mode));
+  });
+
+  router.get('/validation/sessions', (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    res.json(getModelPerformanceDashboard(mode));
+  });
+
+  router.post('/validation/sessions', requirePermission('write:settings'), (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const body = req.body || {};
+    const sessionName = typeof body.session_name === 'string' && body.session_name.trim() ? body.session_name.trim() : '';
+    const observations = Array.isArray(body.observations) ? body.observations : [];
+
+    if (!sessionName || observations.length === 0) {
+      return res.status(400).json({ error: 'session_name and a non-empty observations array are required.' });
+    }
+
+    const validObs = observations.filter((o: Record<string, unknown>) =>
+      o && typeof o.asset_id === 'string' && o.asset_id.trim() && typeof o.true_zone_name === 'string' && o.true_zone_name.trim() &&
+      typeof o.observed_at_utc === 'string' && Number.isFinite(Date.parse(o.observed_at_utc)) && typeof o.is_anomaly === 'boolean');
+    if (validObs.length !== observations.length || validObs.length > 5000) {
+      return res.status(400).json({ error: 'Enter up to 5,000 observations with asset ID, true zone, valid UTC timestamp and boolean is_anomaly.' });
+    }
+
+    const requestedSource = mode === 'DEMO' ? 'SIMULATED' : 'REAL';
+    if (body.dataset_source && String(body.dataset_source).toUpperCase() !== requestedSource) {
+      return res.status(400).json({ error: 'The dataset source does not match the selected mode.' });
+    }
+    const created = createGroundTruthSession({
+      sessionName,
+      dataMode: mode,
+      datasetSource: requestedSource,
+      siteName: typeof body.site_name === 'string' ? body.site_name.trim() : 'Main Warehouse',
+      operatorName: req.user?.username || 'operator',
+      notes: typeof body.notes === 'string' ? body.notes.trim() : undefined,
+      observations: validObs,
+    });
+
+    logAudit({
+      user: req.user,
+      action: 'CREATE_VALIDATION_SESSION',
+      resourceType: 'validation',
+      resourceId: String(created.session_id),
+      details: { count: created.observation_count, dataset_source: created.dataset_source },
+      ip: req.ip,
+      dataMode: mode,
+    });
+    res.status(201).json(created);
+  });
+
+  router.post('/validation/evaluate', requirePermission('write:settings'), (_req: AuthedRequest, res: Response) => {
+    res.status(409).json({ error: 'Verified evaluation requires held-out BLE packet replay. This preview does not have the verified replay evaluator.' });
   });
 
   // ---------------- ASSETS ----------------
@@ -1647,14 +1913,30 @@ export function createApiRouter() {
       .prepare("SELECT * FROM operator_actions WHERE entity_type = 'anomaly' AND data_mode = ? ORDER BY created_at_utc DESC LIMIT 100")
       .all(mode);
 
+    const observationCount = (
+      db
+        .prepare('SELECT COUNT(*) as c FROM raw_ble_observations WHERE data_mode = ? AND is_duplicate = 0')
+        .get(mode) as { c: number }
+    ).c;
+
+    const movementEvidence = db.prepare(`SELECT COUNT(*) AS sample_size, MAX(transition_ts_utc) AS last_observed_utc
+      FROM movement_history WHERE data_mode = ? AND from_zone_id IS NOT NULL
+        AND to_zone_id IS NOT NULL AND from_zone_id <> to_zone_id AND transition_ts_utc <= ?`)
+      .get(mode, new Date().toISOString());
+
     res.json({
       anomalies: rows.map((r) => ({
         ...r,
+        severity: normalizeSeverity(String(r.severity || 'Medium')),
         expected_route: JSON.parse(String(r.expected_route_json)),
         actual_route: JSON.parse(String(r.actual_route_json)),
         supporting_obs: JSON.parse(String(r.supporting_obs_json)),
       })),
       operatorActions: actions,
+      observationCount,
+      movementEvidence,
+      markovSummary: initializeMarkovModel(mode),
+      systemStatus: getSystemStatusSummary(mode, false),
       dataSufficiency: gatewayApiService.getDataSufficiencyReport(mode),
     });
   });
@@ -1696,7 +1978,11 @@ export function createApiRouter() {
     );
 
     if (nextStatus === 'Resolved' || nextStatus === 'Dismissed') {
-      db.prepare("UPDATE assets SET anomaly_status = 'Normal', anomaly_score = 10 WHERE asset_id = ? AND data_mode = ?").run(existing.asset_id, mode);
+      const remaining = db.prepare(`SELECT MAX(anomaly_score) AS score FROM anomalies
+        WHERE asset_id = ? AND data_mode = ? AND status NOT IN ('Resolved', 'Dismissed')`)
+        .get(existing.asset_id, mode) as { score: number | null };
+      db.prepare('UPDATE assets SET anomaly_status = ?, anomaly_score = ? WHERE asset_id = ? AND data_mode = ?')
+        .run(remaining.score === null ? 'Normal' : 'Anomaly', remaining.score ?? 0, existing.asset_id, mode);
     }
 
     const now = new Date().toISOString();
@@ -1712,6 +1998,15 @@ export function createApiRouter() {
   // ---------------- ETA & CONGESTION ----------------
   router.get('/eta', (req: AuthedRequest, res: Response) => {
     const mode = getDataMode(req);
+    const etaModel = db
+      .prepare("SELECT status, is_active FROM model_versions WHERE version = 'eta-baseline-v1.1'")
+      .get() as { status: string; is_active: number } | undefined;
+    const enabled =
+      getSetting<boolean>('ai.etaPredictionEnabled', true) &&
+      (etaModel ? (Boolean(etaModel.is_active) && etaModel.status !== 'Archived') : true);
+    const minCompletedCycles = Math.max(1, Math.round(getSetting<number>('ai.etaMinCompletedCycles', 20)));
+    const completedCyclesCount = countCompletedCycles(mode);
+
     const rows = db
       .prepare(
         `SELECT e.*, a.name as asset_name, a.asset_type, a.zone_entered_at_utc, z.name as current_zone_name
@@ -1724,19 +2019,37 @@ export function createApiRouter() {
       .all(mode) as Array<Record<string, unknown>>;
 
     res.json({
-      predictions: rows.map((r) => ({
+      predictions: rows.map(({ model_version, feature_snapshot_json, ...r }) => ({
         ...r,
         is_baseline_estimate: Boolean(r.is_baseline_estimate),
         is_data_insufficient: Boolean(r.is_data_insufficient),
-        feature_snapshot: JSON.parse(String(r.feature_snapshot_json || '{}')),
+        training_sample_count: Number(JSON.parse(String(feature_snapshot_json || '{}')).trainingSampleCount ?? 0),
+        stage_sample_count: Number(JSON.parse(String(feature_snapshot_json || '{}')).stageSampleCount ?? 0),
       })),
       dataSufficiency: gatewayApiService.getDataSufficiencyReport(mode),
+      config: {
+        enabled,
+        modelStatus: etaModel?.status || 'Baseline',
+        minCompletedCycles,
+        completedCyclesCount,
+        queueLoadThreshold: getSetting<number>('ai.etaQueueLoadThreshold', 2),
+        queuePenaltyPerAsset: getSetting<number>('ai.etaQueuePenaltyPerAsset', 0.14),
+        uncertaintyFactor: getSetting<number>('ai.etaUncertaintyFactor', 0.25),
+        slaWarningRatio: getSetting<number>('ai.etaSlaWarningRatio', 0.85),
+      },
     });
   });
 
   router.get('/congestion', (req: AuthedRequest, res: Response) => {
     const mode = getDataMode(req);
     updateCongestionSnapshot(mode);
+
+    const congModel = db
+      .prepare("SELECT status, is_active FROM model_versions WHERE version = 'congestion-queue-v0.9'")
+      .get() as { status: string; is_active: number } | undefined;
+    const enabled =
+      getSetting<boolean>('ai.congestionForecastEnabled', true) &&
+      (congModel ? (Boolean(congModel.is_active) && congModel.status !== 'Archived') : true);
 
     const latest = db
       .prepare(
@@ -1785,13 +2098,28 @@ export function createApiRouter() {
     });
 
     res.json({
-      current: latest.map((c) => ({
-        ...c,
-        contributing_assets: JSON.parse(String(c.contributing_assets_json || '[]')),
-        is_simulated_forecast: Boolean(c.is_simulated_forecast),
-      })),
+      current: latest.map(({ model_version, ...c }) => {
+        const history = learnZoneFlow(mode, Number(c.zone_id), Date.parse(String(c.ts_utc)),
+          Math.max(1, Math.min(240, Math.round(getSetting<number>('ai.congestionLookbackMinutes', 15)))));
+        return {
+          ...c,
+          contributing_assets: JSON.parse(String(c.contributing_assets_json || '[]')),
+          is_simulated_forecast: Boolean(c.is_simulated_forecast),
+          historical_days: history.days,
+          historical_windows: history.windows,
+        };
+      }),
       history,
       utilization,
+      config: {
+        enabled,
+        modelStatus: congModel?.status || 'Experimental',
+        lookbackMinutes: getSetting<number>('ai.congestionLookbackMinutes', 15),
+        moderateOccupancy: getSetting<number>('ai.congestionModerateOccupancy', 2),
+        highOccupancy: getSetting<number>('ai.congestionHighOccupancy', 3),
+        criticalOccupancy: getSetting<number>('ai.congestionCriticalOccupancy', 4),
+        criticalForecast10m: getSetting<number>('ai.congestionCriticalForecast10m', 5),
+      },
     });
   });
 
@@ -1823,7 +2151,7 @@ export function createApiRouter() {
                 'Anomaly Detected' as event_type,
                 an.asset_id, NULL as beacon_id, NULL as gateway_id, z.name as zone,
                 an.anomaly_type || ': ' || an.explanation as description,
-                an.model_version as source, an.data_mode, an.supporting_obs_json as raw_json
+                'Route Anomaly Detection' as source, an.data_mode, an.supporting_obs_json as raw_json
          FROM anomalies an
          LEFT JOIN zones z ON z.id = an.current_zone_id
          WHERE an.data_mode = ?
@@ -1912,7 +2240,7 @@ export function createApiRouter() {
     const aiInference = db
       .prepare(
         `SELECT a.asset_id, a.anomaly_score, a.anomaly_status, s.zone_probabilities_json, s.confidence, s.uncertainty_reason,
-                e.predicted_dispatch_sec, e.interval_low_sec, e.interval_high_sec, e.delay_risk, e.sla_status, e.is_data_insufficient, e.model_version, e.updated_at_utc
+                e.predicted_dispatch_sec, e.interval_low_sec, e.interval_high_sec, e.delay_risk, e.sla_status, e.is_data_insufficient, e.updated_at_utc
          FROM assets a
          LEFT JOIN asset_zone_states s ON s.asset_id = a.asset_id AND s.data_mode = a.data_mode
          LEFT JOIN eta_predictions e ON e.asset_id = a.asset_id AND e.data_mode = a.data_mode
@@ -2040,8 +2368,14 @@ export function createApiRouter() {
   // ---------------- ALERTS ----------------
   router.get('/alerts', (req: AuthedRequest, res: Response) => {
     const mode = getDataMode(req);
-    const alerts = db.prepare('SELECT * FROM alerts WHERE data_mode = ? ORDER BY created_at_utc DESC LIMIT 100').all(mode);
-    res.json({ alerts });
+    const alerts = db.prepare('SELECT * FROM alerts WHERE data_mode = ? ORDER BY created_at_utc DESC LIMIT 100').all(mode) as Array<Record<string, unknown>>;
+    res.json({
+      alerts: alerts.map((a) => ({
+        ...a,
+        severity: normalizeSeverity(String(a.severity || 'Low')),
+      })),
+      systemStatus: getSystemStatusSummary(mode, false),
+    });
   });
 
   router.post('/alerts/:alertUid/action', requirePermission('write:anomalies'), (req: AuthedRequest, res: Response) => {
@@ -2184,13 +2518,16 @@ export function createApiRouter() {
     for (const s of settingsRows) {
       settings[s.key] = JSON.parse(s.value_json);
     }
-    const models = db.prepare('SELECT * FROM model_versions ORDER BY id ASC').all();
+    const models = (db.prepare('SELECT * FROM model_versions ORDER BY id ASC').all() as Array<Record<string, unknown>>).map((m) => ({
+      ...m,
+      is_active: Boolean(m.is_active),
+    }));
     res.json({ settings, models });
   });
 
   router.put('/settings', requirePermission('write:settings'), (req: AuthedRequest, res: Response) => {
     const mode = getDataMode(req);
-    const updates = req.body?.settings || {};
+    const updates = (req.body?.settings || {}) as Record<string, unknown>;
     const now = new Date().toISOString();
     const stmt = db.prepare(
       `INSERT INTO system_settings (key, value_json, category, updated_at_utc) VALUES (?, ?, ?, ?)
@@ -2200,8 +2537,122 @@ export function createApiRouter() {
       const cat = k.split('.')[0] || 'General';
       stmt.run(k, JSON.stringify(v), cat.charAt(0).toUpperCase() + cat.slice(1), now);
     }
+
+    // Sync enabled flags onto registered model_versions
+    const syncPairs: Array<[string, string]> = [
+      ['ai.anomalyDetectionEnabled', 'markov-dd-v2.0'],
+      ['ai.rulesBaselineEnabled', 'rules-v1.0'],
+      ['ai.etaPredictionEnabled', 'eta-baseline-v1.1'],
+      ['ai.congestionForecastEnabled', 'congestion-queue-v0.9'],
+    ];
+    for (const [settingKey, version] of syncPairs) {
+      if (settingKey in updates) {
+        db.prepare('UPDATE model_versions SET is_active = ? WHERE version = ?').run(updates[settingKey] ? 1 : 0, version);
+      }
+    }
+
+    const etaResult = recomputeAllEtaPredictions(mode);
+    updateCongestionSnapshot(mode);
+    realtimeHub.broadcast('telemetry:updated', { source: 'settings_updated', ts_utc: now }, mode);
+
+    const models = (db.prepare('SELECT * FROM model_versions ORDER BY id ASC').all() as Array<Record<string, unknown>>).map((m) => ({
+      ...m,
+      is_active: Boolean(m.is_active),
+    }));
     logAudit({ user: req.user, action: 'UPDATE_SETTINGS', resourceType: 'settings', details: updates, ip: req.ip, dataMode: mode });
-    res.json({ updated: true });
+    res.json({ updated: true, etaUpdated: etaResult.updatedCount, models });
+  });
+
+  router.put('/models/:version', requirePermission('write:settings'), (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const version = String(req.params.version || '').trim();
+    const existing = db.prepare('SELECT * FROM model_versions WHERE version = ?').get(version) as Record<string, unknown> | undefined;
+    if (!existing) {
+      return res.status(404).json({ error: `Model version "${version}" not found.` });
+    }
+
+    const allowedStatuses = ['Active', 'Baseline', 'Experimental', 'Archived'] as const;
+    const requestedStatus = req.body?.status !== undefined ? String(req.body.status) : String(existing.status);
+    if (!allowedStatuses.includes(requestedStatus as (typeof allowedStatuses)[number])) {
+      return res.status(400).json({ error: 'Invalid model status. Must be Active, Baseline, Experimental, or Archived.' });
+    }
+    const nextIsActive = req.body?.is_active !== undefined ? (req.body.is_active ? 1 : 0) : Number(existing.is_active);
+    const nextNotes =
+      req.body?.calibration_notes !== undefined
+        ? String(req.body.calibration_notes).trim()
+        : String(existing.calibration_notes || '');
+
+    db.prepare('UPDATE model_versions SET status = ?, is_active = ?, calibration_notes = ? WHERE version = ?').run(
+      requestedStatus,
+      nextIsActive,
+      nextNotes,
+      version
+    );
+
+    // Sync corresponding AI feature flag in system_settings when toggled
+    const now = new Date().toISOString();
+    const settingMap: Record<string, string> = {
+      'markov-dd-v2.0': 'ai.anomalyDetectionEnabled',
+      'rules-v1.0': 'ai.rulesBaselineEnabled',
+      'eta-baseline-v1.1': 'ai.etaPredictionEnabled',
+      'congestion-queue-v0.9': 'ai.congestionForecastEnabled',
+    };
+    const mappedSetting = settingMap[version];
+    if (mappedSetting) {
+      db.prepare(
+        `INSERT INTO system_settings (key, value_json, category, updated_at_utc) VALUES (?, ?, 'AI', ?)
+         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at_utc = excluded.updated_at_utc`
+      ).run(mappedSetting, JSON.stringify(Boolean(nextIsActive)), now);
+    }
+
+    if (version === 'eta-baseline-v1.1') {
+      recomputeAllEtaPredictions(mode);
+    } else if (version === 'congestion-queue-v0.9') {
+      updateCongestionSnapshot(mode);
+    }
+    realtimeHub.broadcast('telemetry:updated', { source: 'model_updated', version, ts_utc: now }, mode);
+
+    const updatedModel = db.prepare('SELECT * FROM model_versions WHERE version = ?').get(version) as Record<string, unknown>;
+    const models = (db.prepare('SELECT * FROM model_versions ORDER BY id ASC').all() as Array<Record<string, unknown>>).map((m) => ({
+      ...m,
+      is_active: Boolean(m.is_active),
+    }));
+    logAudit({
+      user: req.user,
+      action: 'UPDATE_MODEL_VERSION',
+      resourceType: 'model_version',
+      resourceId: version,
+      details: { status: requestedStatus, is_active: Boolean(nextIsActive) },
+      ip: req.ip,
+      dataMode: mode,
+    });
+    res.json({
+      model: { ...updatedModel, is_active: Boolean(updatedModel.is_active) },
+      models,
+    });
+  });
+
+  router.post('/models/recompute', requirePermission('write:settings'), (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const etaRes = recomputeAllEtaPredictions(mode);
+    updateCongestionSnapshot(mode);
+    const now = new Date().toISOString();
+    realtimeHub.broadcast('telemetry:updated', { source: 'models_recomputed', ts_utc: now }, mode);
+    logAudit({
+      user: req.user,
+      action: 'RECOMPUTE_AI_FORECASTS',
+      resourceType: 'model_version',
+      details: { etaUpdated: etaRes.updatedCount, completedCyclesCount: etaRes.completedCyclesCount },
+      ip: req.ip,
+      dataMode: mode,
+    });
+    res.json({
+      recomputed: true,
+      etaUpdated: etaRes.updatedCount,
+      etaEnabled: etaRes.enabled,
+      completedCyclesCount: etaRes.completedCyclesCount,
+      congestionUpdated: true,
+    });
   });
 
   router.get('/users', requirePermission('read:all'), (_req: AuthedRequest, res: Response) => {
@@ -2224,6 +2675,26 @@ export function createApiRouter() {
     if (!username || !email || !full_name || !password || !role_id) {
       return res.status(400).json({ error: 'username, email, full_name, password, and role_id are required' });
     }
+    const cleanUser = String(username).trim();
+    const cleanEmail = String(email).trim();
+    const cleanPass = String(password);
+    if (!/^[a-zA-Z0-9_.-]{3,64}$/.test(cleanUser)) {
+      return res.status(400).json({ error: 'Username must be 3-64 characters (letters, numbers, ., _, -).' });
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return res.status(400).json({ error: 'Valid email address is required.' });
+    }
+    if (cleanPass.length < 8) {
+      return res.status(400).json({ error: 'Password must be at least 8 characters.' });
+    }
+    if (isKnownDefaultPassword(cleanPass)) {
+      return res.status(400).json({ error: 'Known default passwords are not permitted.' });
+    }
+    const roleRow = db.prepare('SELECT id FROM roles WHERE id = ?').get(Number(role_id));
+    if (!roleRow) {
+      return res.status(400).json({ error: 'Specified role_id does not exist.' });
+    }
+
     try {
       const now = new Date().toISOString();
       const result = db
@@ -2231,8 +2702,8 @@ export function createApiRouter() {
           `INSERT INTO users (username, email, full_name, password_hash, role_id, is_active, created_at)
            VALUES (?, ?, ?, ?, ?, 1, ?)`
         )
-        .run(String(username).trim(), String(email).trim(), String(full_name).trim(), hashPassword(String(password)), Number(role_id), now);
-      logAudit({ user: req.user, action: 'CREATE_USER', resourceType: 'user', resourceId: username, ip: req.ip, dataMode: mode });
+        .run(cleanUser, cleanEmail, String(full_name).trim(), hashPassword(cleanPass), Number(role_id), now);
+      logAudit({ user: req.user, action: 'CREATE_USER', resourceType: 'user', resourceId: cleanUser, ip: req.ip, dataMode: mode });
       res.status(201).json({ id: result.lastInsertRowid });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to create user' });
@@ -2261,13 +2732,72 @@ export function createApiRouter() {
     res.json({ logs });
   });
 
-  // ---------------- SIMULATOR DISABLED (LIVE GATEWAY API ONLY) ----------------
+  // ---------------- SIMULATOR (STRICTLY DEMO MODE ISOLATED) ----------------
   router.get('/simulator/status', (_req: AuthedRequest, res: Response) => {
-    res.json({ simulator: null, disabled: true });
+    res.json({ simulator: demoSimulator.getState(), disabled: false });
   });
 
-  router.all('/simulator/*', (_req: AuthedRequest, res: Response) => {
-    res.status(410).json({ error: 'Dummy simulation is disabled. Application uses live Gateway API telemetry only.' });
+  router.post('/simulator/start', requirePermission('control:simulator'), (req: AuthedRequest, res: Response) => {
+    const simulator = demoSimulator.start(req.body || {});
+    logAudit({ user: req.user, action: 'SIMULATOR_START', resourceType: 'simulator', details: simulator, ip: req.ip, dataMode: 'DEMO' });
+    res.json({ simulator });
+  });
+
+  router.post('/simulator/pause', requirePermission('control:simulator'), (req: AuthedRequest, res: Response) => {
+    const simulator = demoSimulator.pause();
+    logAudit({ user: req.user, action: 'SIMULATOR_PAUSE', resourceType: 'simulator', ip: req.ip, dataMode: 'DEMO' });
+    res.json({ simulator });
+  });
+
+  router.post('/simulator/resume', requirePermission('control:simulator'), (req: AuthedRequest, res: Response) => {
+    const simulator = demoSimulator.resume();
+    logAudit({ user: req.user, action: 'SIMULATOR_RESUME', resourceType: 'simulator', ip: req.ip, dataMode: 'DEMO' });
+    res.json({ simulator });
+  });
+
+  router.post('/simulator/stop', requirePermission('control:simulator'), (req: AuthedRequest, res: Response) => {
+    const simulator = demoSimulator.stop();
+    logAudit({ user: req.user, action: 'SIMULATOR_STOP', resourceType: 'simulator', ip: req.ip, dataMode: 'DEMO' });
+    res.json({ simulator });
+  });
+
+  router.post('/simulator/reset', requirePermission('control:simulator'), (req: AuthedRequest, res: Response) => {
+    const simulator = demoSimulator.reset();
+    rebuildMarkovFromHistory('DEMO');
+    logAudit({ user: req.user, action: 'SIMULATOR_RESET', resourceType: 'simulator', ip: req.ip, dataMode: 'DEMO' });
+    res.json({ simulator });
+  });
+
+  router.post('/simulator/replay', requirePermission('control:simulator'), (req: AuthedRequest, res: Response) => {
+    const simulator = demoSimulator.replay();
+    logAudit({ user: req.user, action: 'SIMULATOR_REPLAY', resourceType: 'simulator', ip: req.ip, dataMode: 'DEMO' });
+    res.json({ simulator });
+  });
+
+  router.put('/simulator/config', requirePermission('control:simulator'), (req: AuthedRequest, res: Response) => {
+    const simulator = demoSimulator.updateConfig(req.body || {});
+    logAudit({ user: req.user, action: 'SIMULATOR_CONFIG', resourceType: 'simulator', details: req.body, ip: req.ip, dataMode: 'DEMO' });
+    res.json({ simulator });
+  });
+
+  router.post('/simulator/inject', requirePermission('control:simulator'), async (req: AuthedRequest, res: Response) => {
+    const scenarioId = req.body?.scenario;
+    if (!scenarioId) {
+      return res.status(400).json({ error: 'scenario is required' });
+    }
+    const simulator = await demoSimulator.injectScenario(scenarioId);
+    logAudit({ user: req.user, action: 'SIMULATOR_SCENARIO', resourceType: 'simulator', resourceId: String(scenarioId), ip: req.ip, dataMode: 'DEMO' });
+    res.json({ simulator });
+  });
+
+  router.post('/simulator/scenario', requirePermission('control:simulator'), async (req: AuthedRequest, res: Response) => {
+    const scenarioId = req.body?.scenario;
+    if (!scenarioId) {
+      return res.status(400).json({ error: 'scenario is required' });
+    }
+    const simulator = await demoSimulator.injectScenario(scenarioId);
+    logAudit({ user: req.user, action: 'SIMULATOR_SCENARIO', resourceType: 'simulator', resourceId: String(scenarioId), ip: req.ip, dataMode: 'DEMO' });
+    res.json({ simulator });
   });
 
   return router;

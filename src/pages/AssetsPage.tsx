@@ -1,17 +1,24 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { Plus, Download, Search, Eye, Edit2, Trash2, ArrowLeft } from 'lucide-react';
+import { Plus, Download, Search, Eye, Edit2, Trash2, ArrowLeft, Upload, X } from 'lucide-react';
 import { apiFetch, exportRowsToCsv, formatDuration, formatLocalTime, formatRelativeAge } from '../lib/api.js';
 import { useApp } from '../context/AppContext.js';
 import { StatusLabel } from '../components/StatusBadge.js';
 import type { Asset, Beacon } from '../types/index.js';
 
+const SAMPLE_ASN_CSV = `asn_number,asset_id,asset_name,asset_type,beacon_id,expected_zone,workflow_name
+ASN-2026-001,CART-101,Receiving Cart 101,Material Cart,AC233FA10001,Receiving,Standard Fulfillment Flow
+ASN-2026-002,TOTE-102,Cold Storage Tote 102,Storage Tote,AC233FA10002,Storage,Standard Fulfillment Flow`;
+
 export const AssetsPage: React.FC = () => {
-  const { dataMode, refreshTick, selectedAssetId, setSelectedAssetId, notify, confirmAction } = useApp();
+  const { dataMode, refreshTick, selectedAssetId, setSelectedAssetId, notify, confirmAction, triggerRefresh } = useApp();
   const [assets, setAssets] = useState<Asset[]>([]);
   const [beacons, setBeacons] = useState<Beacon[]>([]);
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
+  const [showImportModal, setShowImportModal] = useState(false);
+  const [importCsv, setImportCsv] = useState(SAMPLE_ASN_CSV);
+  const [importing, setImporting] = useState(false);
   const [editingAsset, setEditingAsset] = useState<Asset | null>(null);
   const [detailData, setDetailData] = useState<Record<string, unknown> | null>(null);
 
@@ -26,8 +33,8 @@ export const AssetsPage: React.FC = () => {
         apiFetch<{ assets: Asset[] }>('/api/assets'),
         apiFetch<{ beacons: Beacon[] }>('/api/beacons'),
       ]);
-      setAssets(aRes.assets);
-      setBeacons(bRes.beacons);
+      setAssets(Array.isArray(aRes?.assets) ? aRes.assets : []);
+      setBeacons(Array.isArray(bRes?.beacons) ? bRes.beacons : []);
     } catch (err) {
       notify('error', err instanceof Error ? err.message : 'Failed to load assets');
     } finally {
@@ -99,8 +106,33 @@ export const AssetsPage: React.FC = () => {
       }
       setShowModal(false);
       load();
+      triggerRefresh();
     } catch (err) {
       notify('error', err instanceof Error ? err.message : 'Failed to save asset');
+    }
+  };
+
+  const handleWmsImport = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setImporting(true);
+    try {
+      const trimmed = importCsv.trim();
+      const isJson = trimmed.startsWith('[') || trimmed.startsWith('{');
+      const body = isJson
+        ? { format: 'JSON', records: JSON.parse(trimmed) }
+        : { format: 'CSV', csv: trimmed };
+      const res = await apiFetch<{ imported: number }>('/api/wms/import', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      });
+      notify('success', `Imported ${res.imported} WMS/ASN asset records`);
+      setShowImportModal(false);
+      load();
+      triggerRefresh();
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'WMS/ASN import failed');
+    } finally {
+      setImporting(false);
     }
   };
 
@@ -148,6 +180,10 @@ export const AssetsPage: React.FC = () => {
             <div>
               <div className="text-xs text-slate-500 dark:text-slate-400">Current Zone</div>
               <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">{asset.current_zone_name || 'Unobserved'}</div>
+            </div>
+            <div>
+              <div className="text-xs text-slate-500 dark:text-slate-400">Confidence</div>
+              <StatusLabel label={asset.confidence_category || 'Needs Check'} />
             </div>
             <div>
               <div className="text-xs text-slate-500 dark:text-slate-400">Zone Dwell</div>
@@ -275,15 +311,21 @@ export const AssetsPage: React.FC = () => {
         <div>
           <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">Asset Management</h1>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            Register warehouse carts and totes, manage unique BLE beacon pairings, and inspect utilization ({dataMode} DATA).
+            Register warehouse carts and totes, import WMS/ASN manifests, and inspect confidence levels ({dataMode === 'DEMO' ? 'SIMULATED DATA' : 'LIVE DATA'}).
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={() => exportRowsToCsv(`assets_${dataMode.toLowerCase()}.csv`, filtered as unknown as Array<Record<string, unknown>>)}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg"
           >
             <Download className="w-3.5 h-3.5" /> Export CSV
+          </button>
+          <button
+            onClick={() => setShowImportModal(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg"
+          >
+            <Upload className="w-3.5 h-3.5" /> Import WMS / ASN
           </button>
           <button
             onClick={openCreate}
@@ -314,7 +356,7 @@ export const AssetsPage: React.FC = () => {
         ) : filtered.length === 0 ? (
           <div className="p-10 text-center space-y-2">
             <div className="text-sm font-medium text-slate-700 dark:text-slate-300">No assets registered in {dataMode} mode</div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">Add a cart or tote and bind it to a BLE beacon ID to start tracking.</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">Add a cart or tote manually or import a WMS/ASN manifest to bind BLE beacons.</p>
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -326,6 +368,7 @@ export const AssetsPage: React.FC = () => {
                   <th className="py-2.5 px-3">Type</th>
                   <th className="py-2.5 px-3">Beacon ID</th>
                   <th className="py-2.5 px-3">Current Zone</th>
+                  <th className="py-2.5 px-3">Confidence</th>
                   <th className="py-2.5 px-3">Workflow Status</th>
                   <th className="py-2.5 px-3 text-right">Battery</th>
                   <th className="py-2.5 px-3">Last Seen</th>
@@ -341,6 +384,9 @@ export const AssetsPage: React.FC = () => {
                     <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400">{a.asset_type}</td>
                     <td className="py-2.5 px-3 font-mono text-slate-700 dark:text-slate-300">{a.beacon_id || 'Unassigned'}</td>
                     <td className="py-2.5 px-3 text-slate-800 dark:text-slate-200">{a.current_zone_name || 'Unobserved'}</td>
+                    <td className="py-2.5 px-3">
+                      <StatusLabel label={a.confidence_category || 'Needs Check'} />
+                    </td>
                     <td className="py-2.5 px-3">
                       <StatusLabel label={a.workflow_status} />
                     </td>
@@ -381,6 +427,59 @@ export const AssetsPage: React.FC = () => {
           </div>
         )}
       </div>
+
+      {/* WMS / ASN Import Modal */}
+      {showImportModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 dark:bg-black/70 p-4">
+          <form
+            onSubmit={handleWmsImport}
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-lg max-w-xl w-full p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                Import WMS / ASN Asset Manifest ({dataMode})
+              </h3>
+              <button type="button" onClick={() => setShowImportModal(false)} className="p-1 text-slate-400 hover:text-slate-700">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Paste CSV (with header <code className="font-mono">asn_number,asset_id,asset_name,asset_type,beacon_id,expected_zone</code>) or a JSON array of records.
+            </p>
+            <textarea
+              rows={7}
+              value={importCsv}
+              onChange={(e) => setImportCsv(e.target.value)}
+              className="w-full text-xs font-mono border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 rounded-lg p-3"
+            />
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setImportCsv(SAMPLE_ASN_CSV)}
+                className="text-xs text-blue-600 dark:text-blue-400 hover:underline"
+              >
+                Load Sample CSV Template
+              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowImportModal(false)}
+                  className="px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 rounded-lg"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={importing}
+                  className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60 rounded-lg"
+                >
+                  {importing ? 'Importing...' : 'Import Manifest'}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
 
       {showModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 dark:bg-black/70 p-4">

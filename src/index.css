@@ -1,20 +1,46 @@
 @import "tailwindcss";
-@custom-variant dark (&:where(.dark, .dark *));
+@custom-variant dark (&:where(.dark-theme-disabled));
 
 @layer base {
   :root {
     --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
     --font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+    /* Warehouse analytics design tokens */
+    --brand-violet: #ea580c;
+    --brand-violet-hover: #c2410c;
+    --brand-violet-soft: #fff1e6;
+    --canvas-lavender: #f4f6fa;
+    --navigation-surface: #ffffff;
+    --line-soft: #e1e6ef;
+    --panel-shadow: 0 1px 2px rgb(20 27 46 / 5%), 0 2px 8px rgb(20 27 46 / 3%);
+    --surface-charcoal: #232328;
+    --pastel-mint: #a6f7e2;
+    --pastel-lavender: #fed7aa;
+    --pastel-gold: #ffe5a5;
+    --pastel-lime: #c8f98f;
+    --pastel-sky: #9ed5fa;
   }
 
   body {
     font-family: var(--font-sans);
+    background-color: var(--canvas-lavender);
+    color: #1b2438;
+    -webkit-font-smoothing: antialiased;
   }
 
   h1, h2, h3, h4, .font-display {
     font-family: var(--font-display);
+    letter-spacing: -0.015em;
   }
+
+  :where(button, a, input, select, textarea, summary):focus-visible {
+    outline: 2px solid var(--brand-violet);
+    outline-offset: 2px;
+  }
+
+  ::selection { background: #fed7aa; color: #7c2d12; }
 
   code, pre, .font-mono {
     font-family: var(--font-mono);
@@ -23,6 +49,13 @@
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+.fox-card {
+  background-color: #ffffff;
+  border: 1px solid var(--line-soft);
+  border-radius: 1rem;
+  box-shadow: var(--panel-shadow);
 }
 
 /* Custom subtle scrollbars for high-density tables and drawers */
@@ -34,15 +67,18 @@
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: #cbd5e1;
+  background: #cdd5e1;
   border-radius: 3px;
 }
-.dark ::-webkit-scrollbar-thumb {
-  background: #334155;
-}
 ::-webkit-scrollbar-thumb:hover {
-  background: #94a3b8;
+  background: #a6b2c3;
 }
-.dark ::-webkit-scrollbar-thumb:hover {
-  background: #475569;
+
+@layer components {
+  .app-panel {
+  border: 1px solid var(--line-soft);
+  border-radius: 0.875rem;
+  background: white;
+  box-shadow: var(--panel-shadow);
+  }
 }

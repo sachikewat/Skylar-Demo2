@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import Database from 'better-sqlite3';
-import { hashPassword, verifyPassword } from './crypto.ts';
+import { hashPassword, isProductionRuntime, verifyPassword } from './crypto.ts';
 import type { DataMode } from '../types/index.ts';
 
 function resolveDataDir(): { dataDir: string; dbPath: string; existedBeforeBoot: boolean } {
@@ -595,6 +595,214 @@ export function runMigrations() {
       data_mode TEXT NOT NULL CHECK(data_mode IN ('DEMO', 'LIVE'))
     );
 
+    -- 26. markov_transitions (Data-driven transition counts per state pair & provenance)
+    CREATE TABLE IF NOT EXISTS markov_transitions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      from_state TEXT NOT NULL CHECK(from_state IN ('Receiving', 'Storage', 'Dispatch', 'Other')),
+      to_state TEXT NOT NULL CHECK(to_state IN ('Receiving', 'Storage', 'Dispatch', 'Other')),
+      transition_count INTEGER NOT NULL DEFAULT 0,
+      data_mode TEXT NOT NULL CHECK(data_mode IN ('DEMO', 'LIVE')),
+      dataset_source TEXT NOT NULL CHECK(dataset_source IN ('REAL', 'SIMULATED')),
+      updated_at_utc TEXT NOT NULL,
+      UNIQUE(from_state, to_state, data_mode, dataset_source)
+    );
+
+    -- 27. markov_model_state (Persisted model metadata, learning status & baseline drift snapshot)
+    CREATE TABLE IF NOT EXISTS markov_model_state (
+      data_mode TEXT NOT NULL CHECK(data_mode IN ('DEMO', 'LIVE')),
+      dataset_source TEXT NOT NULL CHECK(dataset_source IN ('REAL', 'SIMULATED')),
+      model_name TEXT NOT NULL DEFAULT 'Data-Driven Markov Route Scorer',
+      model_version TEXT NOT NULL DEFAULT 'markov-dd-v2.0',
+      learning_status TEXT NOT NULL DEFAULT 'UNINITIALIZED',
+      total_transitions INTEGER NOT NULL DEFAULT 0,
+      min_required_transitions INTEGER NOT NULL DEFAULT 10,
+      alpha REAL NOT NULL DEFAULT 1.0,
+      last_trained_utc TEXT,
+      last_observation_utc TEXT,
+      baseline_matrix_json TEXT,
+      drift_score REAL NOT NULL DEFAULT 0,
+      drift_status TEXT NOT NULL DEFAULT 'Insufficient Data',
+      created_at_utc TEXT NOT NULL,
+      updated_at_utc TEXT NOT NULL,
+      PRIMARY KEY (data_mode, dataset_source)
+    );
+
+    -- 28. ground_truth_sessions (Labelled validation campaigns tagged REAL vs SIMULATED)
+    CREATE TABLE IF NOT EXISTS ground_truth_sessions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_name TEXT NOT NULL,
+      data_mode TEXT NOT NULL CHECK(data_mode IN ('DEMO', 'LIVE')),
+      dataset_source TEXT NOT NULL CHECK(dataset_source IN ('REAL', 'SIMULATED')),
+      site_name TEXT NOT NULL DEFAULT 'Main Warehouse',
+      operator_name TEXT NOT NULL DEFAULT 'system',
+      started_at_utc TEXT NOT NULL,
+      ended_at_utc TEXT,
+      notes TEXT,
+      created_at_utc TEXT NOT NULL
+    );
+
+    -- 29. ground_truth_observations (Timestamped ground-truth zone & anomaly labels)
+    CREATE TABLE IF NOT EXISTS ground_truth_observations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_id INTEGER NOT NULL REFERENCES ground_truth_sessions(id) ON DELETE CASCADE,
+      asset_id TEXT NOT NULL,
+      true_zone_id INTEGER REFERENCES zones(id) ON DELETE SET NULL,
+      true_zone_name TEXT NOT NULL,
+      previous_zone_name TEXT,
+      observed_at_utc TEXT NOT NULL,
+      site_name TEXT NOT NULL DEFAULT 'Main Warehouse',
+      day_key TEXT NOT NULL,
+      is_anomaly INTEGER NOT NULL DEFAULT 0,
+      true_anomaly_type TEXT,
+      severity TEXT DEFAULT 'Medium',
+      notes TEXT
+    );
+
+    -- 30. ground_truth_labels (Model vs true outcome records per evaluation)
+    CREATE TABLE IF NOT EXISTS ground_truth_labels (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_id INTEGER NOT NULL REFERENCES ground_truth_sessions(id) ON DELETE CASCADE,
+      evaluation_run_id INTEGER,
+      asset_id TEXT NOT NULL,
+      predicted_zone_id INTEGER REFERENCES zones(id) ON DELETE SET NULL,
+      true_zone_id INTEGER REFERENCES zones(id) ON DELETE SET NULL,
+      is_correct_zone INTEGER,
+      predicted_anomaly INTEGER NOT NULL DEFAULT 0,
+      true_anomaly INTEGER NOT NULL DEFAULT 0,
+      confidence_score REAL NOT NULL DEFAULT 0,
+      confidence_category TEXT NOT NULL DEFAULT 'Needs Check',
+      abstained INTEGER NOT NULL DEFAULT 0,
+      abstention_reason TEXT,
+      model_version TEXT NOT NULL,
+      evaluated_at_utc TEXT NOT NULL
+    );
+
+    -- 31. model_evaluation_runs (Persisted evaluation runs with REAL/SIMULATED provenance)
+    CREATE TABLE IF NOT EXISTS model_evaluation_runs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      model_name TEXT NOT NULL,
+      model_version TEXT NOT NULL,
+      data_mode TEXT NOT NULL CHECK(data_mode IN ('DEMO', 'LIVE')),
+      dataset_source TEXT NOT NULL CHECK(dataset_source IN ('REAL', 'SIMULATED')),
+      split_strategy TEXT NOT NULL DEFAULT 'day',
+      train_size INTEGER NOT NULL DEFAULT 0,
+      eval_size INTEGER NOT NULL DEFAULT 0,
+      accuracy REAL,
+      precision_score REAL,
+      recall_score REAL,
+      f1_score REAL,
+      false_alerts_per_shift REAL,
+      missed_anomaly_rate REAL,
+      ece REAL,
+      baseline_accuracy REAL,
+      baseline_precision REAL,
+      baseline_recall REAL,
+      baseline_f1 REAL,
+      ci_json TEXT NOT NULL DEFAULT '{}',
+      reliability_bins_json TEXT NOT NULL DEFAULT '[]',
+      risk_coverage_json TEXT NOT NULL DEFAULT '[]',
+      metrics_sufficient INTEGER NOT NULL DEFAULT 0,
+      status_note TEXT NOT NULL DEFAULT '',
+      started_at_utc TEXT NOT NULL,
+      completed_at_utc TEXT NOT NULL
+    );
+
+    -- 32. model_metrics (Detailed metric breakdown rows)
+    CREATE TABLE IF NOT EXISTS model_metrics (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      evaluation_run_id INTEGER NOT NULL REFERENCES model_evaluation_runs(id) ON DELETE CASCADE,
+      metric_name TEXT NOT NULL,
+      metric_value REAL,
+      ci_low REAL,
+      ci_high REAL,
+      notes TEXT,
+      created_at_utc TEXT NOT NULL
+    );
+
+    -- 33. eta_prediction_history
+    CREATE TABLE IF NOT EXISTS eta_prediction_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      asset_id TEXT NOT NULL,
+      data_mode TEXT NOT NULL CHECK(data_mode IN ('DEMO', 'LIVE')),
+      predicted_dispatch_sec INTEGER NOT NULL,
+      predicted_at_utc TEXT NOT NULL,
+      actual_dispatch_sec INTEGER,
+      actual_arrived_utc TEXT,
+      abs_error_sec REAL,
+      model_version TEXT NOT NULL
+    );
+
+    -- 34. actual_dispatch_records
+    CREATE TABLE IF NOT EXISTS actual_dispatch_records (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      asset_id TEXT NOT NULL,
+      data_mode TEXT NOT NULL CHECK(data_mode IN ('DEMO', 'LIVE')),
+      dispatched_at_utc TEXT NOT NULL,
+      total_cycle_sec INTEGER NOT NULL,
+      notes TEXT
+    );
+
+    -- 35. packet_quality_metrics
+    CREATE TABLE IF NOT EXISTS packet_quality_metrics (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      gateway_id TEXT NOT NULL,
+      beacon_id TEXT NOT NULL,
+      data_mode TEXT NOT NULL CHECK(data_mode IN ('DEMO', 'LIVE')),
+      rssi_dbm REAL NOT NULL,
+      snr_estimate REAL,
+      interval_jitter_ms REAL,
+      is_valid INTEGER NOT NULL DEFAULT 1,
+      recorded_at_utc TEXT NOT NULL
+    );
+
+    -- 36. route_edges & route_travel_time_history
+    CREATE TABLE IF NOT EXISTS route_edges (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      from_zone_id INTEGER NOT NULL REFERENCES zones(id) ON DELETE CASCADE,
+      to_zone_id INTEGER NOT NULL REFERENCES zones(id) ON DELETE CASCADE,
+      data_mode TEXT NOT NULL CHECK(data_mode IN ('DEMO', 'LIVE')),
+      distance_m REAL NOT NULL DEFAULT 25,
+      expected_travel_sec INTEGER NOT NULL DEFAULT 60,
+      UNIQUE(from_zone_id, to_zone_id, data_mode)
+    );
+
+    CREATE TABLE IF NOT EXISTS route_travel_time_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      asset_id TEXT NOT NULL,
+      from_zone_id INTEGER REFERENCES zones(id) ON DELETE SET NULL,
+      to_zone_id INTEGER REFERENCES zones(id) ON DELETE SET NULL,
+      data_mode TEXT NOT NULL CHECK(data_mode IN ('DEMO', 'LIVE')),
+      travel_sec INTEGER NOT NULL,
+      recorded_at_utc TEXT NOT NULL
+    );
+
+    -- 37. utilization_recommendations
+    CREATE TABLE IF NOT EXISTS utilization_recommendations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      asset_id TEXT NOT NULL,
+      data_mode TEXT NOT NULL CHECK(data_mode IN ('DEMO', 'LIVE')),
+      status TEXT NOT NULL,
+      recommendation TEXT NOT NULL,
+      updated_at_utc TEXT NOT NULL
+    );
+
+    -- 38. wms_asn_imports (WMS / Advance Shipping Notice asset imports for onboarding Step 3)
+    CREATE TABLE IF NOT EXISTS wms_asn_imports (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      asn_number TEXT NOT NULL,
+      asset_id TEXT NOT NULL,
+      asset_name TEXT NOT NULL,
+      asset_type TEXT NOT NULL,
+      beacon_id TEXT,
+      expected_zone TEXT,
+      workflow_name TEXT,
+      status TEXT NOT NULL DEFAULT 'Imported',
+      source_format TEXT NOT NULL DEFAULT 'JSON',
+      imported_by TEXT NOT NULL DEFAULT 'system',
+      data_mode TEXT NOT NULL CHECK(data_mode IN ('DEMO', 'LIVE')),
+      imported_at_utc TEXT NOT NULL
+    );
+
     -- Performance indexes
     CREATE INDEX IF NOT EXISTS idx_raw_ble_mode_ts ON raw_ble_observations(data_mode, ts_utc DESC);
     CREATE INDEX IF NOT EXISTS idx_raw_ble_beacon ON raw_ble_observations(beacon_id, data_mode, ts_utc DESC);
@@ -608,6 +816,9 @@ export function runMigrations() {
     CREATE INDEX IF NOT EXISTS idx_alerts_mode_status ON alerts(data_mode, status, created_at_utc DESC);
     CREATE INDEX IF NOT EXISTS idx_audit_mode_ts ON audit_logs(data_mode, created_at_utc DESC);
     CREATE INDEX IF NOT EXISTS idx_gw_logs_mode_gw ON gateway_connection_logs(data_mode, gateway_id, created_at_utc DESC);
+    CREATE INDEX IF NOT EXISTS idx_eval_runs_mode_src ON model_evaluation_runs(data_mode, dataset_source, completed_at_utc DESC);
+    CREATE INDEX IF NOT EXISTS idx_gt_obs_session ON ground_truth_observations(session_id, observed_at_utc ASC);
+    CREATE INDEX IF NOT EXISTS idx_wms_asn_mode ON wms_asn_imports(data_mode, imported_at_utc DESC);
   `);
 
   const ensureColumn = (table: string, column: string, definition: string) => {
@@ -629,6 +840,16 @@ export function runMigrations() {
   ensureColumn('raw_ble_observations', 'tag_type', 'INTEGER');
   ensureColumn('raw_ble_observations', 'source_endpoint', 'TEXT');
   ensureColumn('eta_predictions', 'is_data_insufficient', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('anomalies', 'confidence_score', 'REAL DEFAULT 0');
+  ensureColumn('anomalies', 'confidence_category', "TEXT DEFAULT 'Needs Check'");
+  ensureColumn('anomalies', 'trigger_condition', 'TEXT');
+  ensureColumn('anomalies', 'abstention_reason', 'TEXT');
+  ensureColumn('alerts', 'trigger_condition', 'TEXT');
+  ensureColumn('alerts', 'confidence_category', 'TEXT');
+  ensureColumn('assets', 'confidence_category', "TEXT DEFAULT 'Needs Check'");
+  ensureColumn('assets', 'location_uncertainty', 'TEXT');
+  ensureColumn('asset_zone_states', 'confidence_category', "TEXT DEFAULT 'Needs Check'");
+  ensureColumn('asset_zone_states', 'location_uncertainty', 'TEXT');
 
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_gw_zones_zone ON gateway_zones(zone_id, data_mode);
@@ -1108,6 +1329,58 @@ export function provisionBootstrapAdmin(): { created: boolean; reason: string } 
   return { created: true, reason: 'created' };
 }
 
+export function provisionDevDefaultAdmin(): { created: boolean; reason: string } {
+  if (isProductionRuntime()) {
+    return { created: false, reason: 'production_runtime' };
+  }
+
+  const activeAdmin = db
+    .prepare(
+      `SELECT u.id, u.username
+       FROM users u
+       JOIN roles r ON r.id = u.role_id
+       WHERE r.name = 'Administrator' AND u.is_active = 1
+       LIMIT 1`
+    )
+    .get() as { id: number; username: string } | undefined;
+
+  if (activeAdmin) {
+    return { created: false, reason: 'active_admin_exists' };
+  }
+
+  const username = process.env.DEV_DEFAULT_ADMIN_USERNAME?.trim() || 'Admin';
+  const email = process.env.DEV_DEFAULT_ADMIN_EMAIL?.trim() || 'admin@company.com';
+  const password = process.env.DEV_DEFAULT_ADMIN_PASSWORD || 'admin@123';
+  const fullName = process.env.DEV_DEFAULT_ADMIN_FULL_NAME?.trim() || 'System Administrator';
+
+  if (KNOWN_DEFAULT_PASSWORDS.includes(password.trim().toLowerCase()) || password.length < 8) {
+    return { created: false, reason: 'dev_default_password_invalid' };
+  }
+
+  const existingAccount = db
+    .prepare('SELECT id, username FROM users WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?) LIMIT 1')
+    .get(username, email) as { id: number; username: string } | undefined;
+
+  if (existingAccount) {
+    return { created: false, reason: 'existing_account_preserved' };
+  }
+
+  const adminRole = db.prepare("SELECT id FROM roles WHERE name = 'Administrator' LIMIT 1").get() as
+    | { id: number }
+    | undefined;
+  if (!adminRole) {
+    return { created: false, reason: 'admin_role_missing' };
+  }
+
+  const now = new Date().toISOString();
+  db.prepare(
+    'INSERT INTO users (username, email, full_name, password_hash, role_id, is_active, created_at) VALUES (?, ?, ?, ?, ?, 1, ?)'
+  ).run(username, email, fullName, hashPassword(password), adminRole.id, now);
+
+  console.log(`[AUTH] Provisioned development default Administrator account "${username}".`);
+  return { created: true, reason: 'created' };
+}
+
 function seedRolesAndUsers() {
   const roleCount = (db.prepare('SELECT COUNT(*) as c FROM roles').get() as { c: number }).c;
   if (roleCount === 0) {
@@ -1148,6 +1421,7 @@ function seedRolesAndUsers() {
 
   disableKnownDefaultPasswordAccounts();
   provisionBootstrapAdmin();
+  provisionDevDefaultAdmin();
 }
 
 function seedModelsAndSettings() {
@@ -1158,11 +1432,11 @@ function seedModelsAndSettings() {
       'INSERT INTO model_versions (model_name, version, model_type, description, calibration_notes, status, is_active, created_at_utc) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
     );
     insertModel.run(
-      'Markov Route-Sequence Scorer',
-      'markov-seq-v1.2',
-      'Markov Transition + Deterministic Rules Hybrid',
-      'Evaluates observed zone transitions against expected workflow transition priors conditioned on asset type and compares against deterministic rules.',
-      'Outputs an uncalibrated 0-100 route surprise index. Not a statistically calibrated probability.',
+      'Data-Driven Markov Route Scorer',
+      'markov-dd-v2.0',
+      'Laplace-Smoothed Empirical Markov Chain + Deterministic Rules',
+      'Learns zone transition counts (Receiving -> Storage -> Dispatch -> Other) directly from SQLite movement observations using Laplace smoothing.',
+      'Outputs an uncalibrated route surprise index unless paired with ground-truth calibration and ECE evaluation.',
       'Active',
       1,
       now
@@ -1199,36 +1473,43 @@ function seedModelsAndSettings() {
     );
   }
 
-  const settingCount = (db.prepare('SELECT COUNT(*) as c FROM system_settings').get() as { c: number }).c;
-  if (settingCount === 0) {
-    const now = new Date().toISOString();
-    const insertSetting = db.prepare(
-      'INSERT INTO system_settings (key, value_json, category, updated_at_utc) VALUES (?, ?, ?, ?)'
-    );
-    const defaults: Array<[string, unknown, string]> = [
-      ['general.appName', 'BLE Mobile Asset and Workflow Anomaly Analytics', 'General'],
-      ['general.companyName', 'Northstar Fulfillment Logistics', 'General'],
-      ['general.timeZone', 'UTC', 'General'],
-      ['general.dateFormat', 'YYYY-MM-DD HH:mm:ss', 'General'],
-      ['general.units', 'metric', 'General'],
-      ['warehouse.name', 'Building 4 — Regional Distribution Hub', 'Warehouse'],
-      ['warehouse.location', 'Dock Sector B, Bay 12', 'Warehouse'],
-      ['data.retentionDays', 90, 'Data'],
-      ['data.dedupWindowMs', 500, 'Data'],
-      ['data.staleThresholdSec', 30, 'Data'],
-      ['data.gatewayOfflineSec', 45, 'Data'],
-      ['ai.anomalyDetectionEnabled', true, 'AI'],
-      ['ai.anomalyThreshold', 60, 'AI'],
-      ['ai.dwellThresholdMultiplier', 1.25, 'AI'],
-      ['ai.etaPredictionEnabled', true, 'AI'],
-      ['ai.congestionForecastEnabled', true, 'AI'],
-      ['ai.rulesBaselineEnabled', true, 'AI'],
-      ['alerts.cooldownSec', 60, 'Alerts'],
-      ['alerts.groupingEnabled', true, 'Alerts'],
-    ];
-    for (const [k, v, cat] of defaults) {
-      insertSetting.run(k, JSON.stringify(v), cat, now);
-    }
+  const now = new Date().toISOString();
+  const insertSetting = db.prepare(
+    'INSERT OR IGNORE INTO system_settings (key, value_json, category, updated_at_utc) VALUES (?, ?, ?, ?)'
+  );
+  const defaults: Array<[string, unknown, string]> = [
+    ['general.appName', 'BLE Mobile Asset and Workflow Anomaly Analytics', 'General'],
+    ['general.companyName', 'Northstar Fulfillment Logistics', 'General'],
+    ['general.timeZone', 'UTC', 'General'],
+    ['general.dateFormat', 'YYYY-MM-DD HH:mm:ss', 'General'],
+    ['general.units', 'metric', 'General'],
+    ['warehouse.name', 'Building 4 — Regional Distribution Hub', 'Warehouse'],
+    ['warehouse.location', 'Dock Sector B, Bay 12', 'Warehouse'],
+    ['data.retentionDays', 90, 'Data'],
+    ['data.dedupWindowMs', 500, 'Data'],
+    ['data.staleThresholdSec', 30, 'Data'],
+    ['data.gatewayOfflineSec', 45, 'Data'],
+    ['ai.anomalyDetectionEnabled', true, 'AI'],
+    ['ai.anomalyThreshold', 60, 'AI'],
+    ['ai.dwellThresholdMultiplier', 1.25, 'AI'],
+    ['ai.etaPredictionEnabled', true, 'AI'],
+    ['ai.etaMinCompletedCycles', 20, 'AI'],
+    ['ai.etaQueueLoadThreshold', 2, 'AI'],
+    ['ai.etaQueuePenaltyPerAsset', 0.14, 'AI'],
+    ['ai.etaUncertaintyFactor', 0.25, 'AI'],
+    ['ai.etaSlaWarningRatio', 0.85, 'AI'],
+    ['ai.congestionForecastEnabled', true, 'AI'],
+    ['ai.congestionLookbackMinutes', 15, 'AI'],
+    ['ai.congestionModerateOccupancy', 2, 'AI'],
+    ['ai.congestionHighOccupancy', 3, 'AI'],
+    ['ai.congestionCriticalOccupancy', 4, 'AI'],
+    ['ai.congestionCriticalForecast10m', 5, 'AI'],
+    ['ai.rulesBaselineEnabled', true, 'AI'],
+    ['alerts.cooldownSec', 60, 'Alerts'],
+    ['alerts.groupingEnabled', true, 'Alerts'],
+  ];
+  for (const [k, v, cat] of defaults) {
+    insertSetting.run(k, JSON.stringify(v), cat, now);
   }
 }
 
@@ -1401,7 +1682,28 @@ export function seedLiveStructureIfEmpty() {
 export function resetDemoData() {
   const tx = db.transaction(() => {
     // Strictly delete ONLY DEMO records — LIVE data is untouched
+    db.prepare(
+      "DELETE FROM model_metrics WHERE evaluation_run_id IN (SELECT id FROM model_evaluation_runs WHERE data_mode = 'DEMO')"
+    ).run();
+    db.prepare(
+      "DELETE FROM ground_truth_labels WHERE session_id IN (SELECT id FROM ground_truth_sessions WHERE data_mode = 'DEMO')"
+    ).run();
+    db.prepare(
+      "DELETE FROM ground_truth_observations WHERE session_id IN (SELECT id FROM ground_truth_sessions WHERE data_mode = 'DEMO')"
+    ).run();
+
     const demoTables = [
+      'wms_asn_imports',
+      'utilization_recommendations',
+      'route_travel_time_history',
+      'route_edges',
+      'packet_quality_metrics',
+      'actual_dispatch_records',
+      'eta_prediction_history',
+      'model_evaluation_runs',
+      'ground_truth_sessions',
+      'markov_model_state',
+      'markov_transitions',
       'operator_actions',
       'alerts',
       'congestion_predictions',

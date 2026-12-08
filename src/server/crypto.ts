@@ -156,10 +156,12 @@ export interface JwtPayload {
   username: string;
   roleName: string;
   permissions: string[];
+  rememberMe?: boolean;
 }
 
-export function signToken(payload: JwtPayload): string {
-  return jwt.sign(payload, getJwtSecret(), { expiresIn: '24h' });
+export function signToken(payload: JwtPayload, rememberMe = false): string {
+  const tokenPayload: JwtPayload = rememberMe ? { ...payload, rememberMe: true } : payload;
+  return jwt.sign(tokenPayload, getJwtSecret(), { expiresIn: rememberMe ? '30d' : '24h' });
 }
 
 export function verifyToken(token: string): JwtPayload | null {

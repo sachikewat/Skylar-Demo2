@@ -5,16 +5,16 @@ export type SemanticTone = 'green' | 'amber' | 'red' | 'blue' | 'slate';
 
 export function getToneForStatus(status: string): SemanticTone {
   const s = status.toLowerCase();
-  if (['online', 'active', 'normal', 'on track', 'resolved', 'completed', 'strong', 'low', 'connected', 'sufficient', 'mapped zone', 'sandbox ready'].includes(s)) {
+  if (['live', 'online', 'active', 'normal', 'on track', 'resolved', 'completed', 'strong', 'low', 'connected', 'sufficient', 'mapped zone', 'sandbox ready', 'stable'].includes(s)) {
     return 'green';
   }
-  if (['warning', 'medium', 'moderate', 'at risk', 'delayed', 'stale', 'stale data', 'connecting', 'acknowledged', 'under investigation', 'weak', 'no data', 'data insufficient', 'unmapped gateway'].includes(s)) {
+  if (['degraded', 'warning', 'medium', 'moderate', 'at risk', 'delayed', 'stale', 'stale data', 'connecting', 'acknowledged', 'under investigation', 'weak', 'no data', 'data insufficient', 'unmapped gateway', 'needs check', 'insufficient_data', 'monitor'].includes(s)) {
     return 'amber';
   }
-  if (['offline', 'critical', 'high', 'anomaly', 'breached', 'low battery', 'irregular', 'error', 'open', 'unauthorized', 'gateway offline'].includes(s)) {
+  if (['offline', 'critical', 'high', 'anomaly', 'breached', 'low battery', 'irregular', 'error', 'open', 'unauthorized', 'gateway offline', 'gateway disconnected', 'drift detected'].includes(s)) {
     return 'red';
   }
-  if (['moving', 'in receiving', 'in storage', 'in dispatch', 'baseline'].includes(s)) {
+  if (['simulated', 'moving', 'in receiving', 'in storage', 'in dispatch', 'baseline', 'uninitialized'].includes(s)) {
     return 'blue';
   }
   return 'slate';
@@ -23,11 +23,11 @@ export function getToneForStatus(status: string): SemanticTone {
 export const StatusLabel: React.FC<{ label: string; tone?: SemanticTone }> = ({ label, tone }) => {
   const resolved = tone || getToneForStatus(label);
   const styles: Record<SemanticTone, string> = {
-    green: 'text-emerald-700 dark:text-emerald-400',
-    amber: 'text-amber-700 dark:text-amber-400',
-    red: 'text-red-700 dark:text-red-400',
-    blue: 'text-blue-700 dark:text-blue-400',
-    slate: 'text-slate-600 dark:text-slate-400',
+    green: 'text-emerald-700',
+    amber: 'text-amber-700',
+    red: 'text-red-700',
+    blue: 'text-[#C2410C]',
+    slate: 'text-slate-600',
   };
 
   const Icon =

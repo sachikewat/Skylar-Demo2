@@ -39,7 +39,7 @@ const HubTabBar: React.FC<{ tabs: TabDef[]; active: NavPageId; onSelect: (id: Na
   active,
   onSelect,
 }) => (
-  <div className="mb-5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center gap-1.5">
+  <nav aria-label="Section navigation" className="mb-5 flex flex-wrap items-center gap-1 rounded-xl border border-[var(--line-soft)] bg-white p-1.5">
     {tabs.map((tab) => {
       const Icon = tab.icon;
       const isSelected = active === tab.id;
@@ -48,29 +48,32 @@ const HubTabBar: React.FC<{ tabs: TabDef[]; active: NavPageId; onSelect: (id: Na
           key={tab.id}
           type="button"
           onClick={() => onSelect(tab.id)}
-          className={`inline-flex items-center gap-2 px-3.5 py-2.5 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap -mb-px ${
+          aria-current={isSelected ? 'page' : undefined}
+          className={`inline-flex min-h-9 items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-semibold transition-colors sm:px-3 ${
             isSelected
-              ? 'border-blue-600 text-blue-700 dark:text-blue-400 dark:border-blue-400'
-              : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              ? 'bg-orange-100 text-orange-950'
+              : 'text-slate-700 hover:bg-slate-100 hover:text-slate-950'
           }`}
         >
           <Icon className="w-3.5 h-3.5" />
           <span>{tab.label}</span>
           {typeof tab.badge === 'number' && tab.badge > 0 && (
-            <span className="px-1.5 py-0.5 text-[10px] font-mono rounded-full bg-red-100 dark:bg-red-950 text-red-700 dark:text-red-300">
+            <span className="px-1.5 py-0.5 text-[10px] font-mono rounded-full bg-red-100 text-red-700">
               {tab.badge}
             </span>
           )}
         </button>
       );
     })}
-  </div>
+  </nav>
 );
 
 export const InsightsHubPage: React.FC = () => {
   const { activePage, setActivePage } = useApp();
   const current: NavPageId =
-    activePage === 'eta' || activePage === 'congestion' ? activePage : 'anomalies';
+    activePage === 'eta' || activePage === 'congestion'
+      ? activePage
+      : 'anomalies';
 
   const tabs: TabDef[] = [
     { id: 'anomalies', label: 'Workflow Anomalies', icon: ShieldAlert },

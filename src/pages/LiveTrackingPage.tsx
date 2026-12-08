@@ -3,6 +3,7 @@ import { Router, Package, X, Plus, RefreshCw, Radio, Globe, Code2, AlertTriangle
 import { apiFetch, formatDuration, formatLocalTime, formatRelativeAge } from '../lib/api.js';
 import { useApp } from '../context/AppContext.js';
 import { StatusLabel } from '../components/StatusBadge.js';
+import { Warehouse3DView } from '../components/Warehouse3DView.js';
 import type {
   Asset,
   Beacon,
@@ -10,6 +11,7 @@ import type {
   GatewayApiEndpointStatus,
   GatewayProtocol,
   LiveObservedTag,
+  SystemStatusSummary,
   Zone,
 } from '../types/index.js';
 
@@ -21,18 +23,250 @@ interface AssetDetailPayload {
   recentRssi: Array<{ gateway_id: string; ts_utc: string; rssi_dbm: number; accel_x: number | null; accel_y: number | null; accel_z: number | null }>;
 }
 
+const signalColors = ['#ea580c', '#0369a1', '#047857', '#b45309', '#be185d'];
+const signalTime = new Intl.DateTimeFormat(undefined, {
+  hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+});
+
+function SignalHistory({ samples, simulated }: {
+  samples: AssetDetailPayload['recentRssi'];
+  simulated: boolean;
+}) {
+  const readings = (samples ?? [])
+    .map(sample => ({ ...sample, time: Date.parse(sample.ts_utc) }))
+    .filter(sample => Number.isFinite(sample.time) && Number.isFinite(sample.rssi_dbm))
+    .sort((first, second) => first.time - second.time);
+  const byGateway = new Map<string, typeof readings>();
+  for (const reading of readings) {
+    const series = byGateway.get(reading.gateway_id) ?? [];
+    series.push(reading);
+    byGateway.set(reading.gateway_id, series);
+  }
+  const gateways = [...byGateway].sort(([first], [second]) => first.localeCompare(second));
+  const start = readings[0]?.time ?? 0;
+  const end = readings[readings.length - 1]?.time ?? start;
+  const lower = Math.floor(Math.min(...readings.map(sample => sample.rssi_dbm)) / 10) * 10;
+  const upper = Math.max(lower + 10, Math.ceil(Math.max(...readings.map(sample => sample.rssi_dbm)) / 10) * 10);
+  const x = (time: number) => start === end ? 175 : 52 + (time - start) / (end - start) * 246;
+  const y = (rssi: number) => 106 - (rssi - lower) / (upper - lower) * 89;
+
+  return (
+    <section aria-label="BLE signal history" className="min-w-0 rounded-lg border border-slate-200 p-3">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        <h4 className="text-sm font-semibold text-slate-900">BLE signal history</h4>
+        {simulated && <span className="text-xs font-semibold text-orange-700">Simulated data</span>}
+      </div>
+      {readings.length === 0 ? (
+        <p className="mt-2 text-xs text-slate-600">No signal readings for this asset yet.</p>
+      ) : (
+        <>
+          <p className="mt-1 text-xs text-slate-600">Signal strength (dBm) over local time · {readings.length} readings</p>
+          <svg viewBox="0 0 320 135" className="mt-2 block w-full max-w-lg" role="img" aria-label="Recent BLE signal strength by gateway over time">
+            {[upper, (lower + upper) / 2, lower].map(tick => (
+              <g key={tick}>
+                <line x1="52" x2="298" y1={y(tick)} y2={y(tick)} stroke="#cbd5e1" />
+                <text x="44" y={y(tick) + 4} textAnchor="end" fill="#475569" fontSize="11">{tick}</text>
+              </g>
+            ))}
+            {(start === end ? [start] : [start, end]).map((time, index) => (
+              <text key={time} x={x(time)} y="126" textAnchor={start === end ? 'middle' : index === 0 ? 'start' : 'end'} fill="#475569" fontSize="11">
+                {signalTime.format(time)}
+              </text>
+            ))}
+            {gateways.map(([gateway, series], index) => (
+              <g key={gateway} fill={signalColors[index % signalColors.length]}>
+                {series.map((reading, readingIndex) => (
+                  <circle key={readingIndex} cx={x(reading.time)} cy={y(reading.rssi_dbm)} r={3.2} stroke="white" strokeWidth="0.7">
+                    <title>{gateway} · {signalTime.format(reading.time)} · {reading.rssi_dbm} dBm</title>
+                  </circle>
+                ))}
+              </g>
+            ))}
+          </svg>
+          <ul aria-label="Reporting gateways" className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-700">
+            {gateways.map(([gateway], index) => (
+              <li key={gateway} className="flex items-center gap-1.5">
+                <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: signalColors[index % signalColors.length] }} />
+                <span className="break-all">{gateway}</span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </section>
+  );
+}
+
+const segmentedButton =
+  'inline-flex min-h-9 items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-orange-600 aria-pressed:bg-white aria-pressed:text-slate-950 aria-pressed:shadow-xs text-slate-600 hover:text-slate-950';
+
+const assetListButton =
+  'inline-flex min-h-11 items-center gap-3 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-left text-xs font-semibold text-slate-900 transition-colors hover:border-orange-300 hover:bg-orange-50/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orange-600 aria-pressed:border-orange-500 aria-pressed:bg-orange-50';
+
+function WarehouseView({ zones, gateways, assets, dataMode, selectedAssetId, onSelect, onOpenZoneModal }: {
+  zones: Zone[];
+  gateways: Gateway[];
+  assets: Asset[];
+  dataMode: 'LIVE' | 'DEMO';
+  selectedAssetId: string | null;
+  onSelect: (id: string) => void;
+  onOpenZoneModal?: (zone: Zone) => void;
+}) {
+  const [focusedZoneId, setFocusedZoneId] = useState<'ALL' | number>('ALL');
+  const ordered = [...zones].sort((first, second) => first.layout_x - second.layout_x || first.layout_y - second.layout_y || first.id - second.id);
+  const sortedAssets = [...assets].sort((first, second) => first.asset_id.localeCompare(second.asset_id));
+  const zoneIds = new Set(ordered.map((z) => z.id));
+  const visibleAssets = sortedAssets.filter((asset) => asset.current_zone_id != null && zoneIds.has(asset.current_zone_id));
+  const unlocatedAssets = sortedAssets.filter((asset) => asset.current_zone_id == null || !zoneIds.has(asset.current_zone_id));
+
+  const gatewayIdsFor = (gateway: Gateway) => gateway.assigned_zone_ids?.length ? gateway.assigned_zone_ids : [gateway.assigned_zone_id];
+  const gatewaysForZone = (zoneId: number) => gateways.filter((g) => gatewayIdsFor(g).includes(zoneId));
+
+  if (!ordered.length) {
+    return <p className="rounded-xl bg-orange-50 p-5 text-sm text-slate-700">Add a warehouse zone to display the live 3D view.</p>;
+  }
+
+  const coveredZoneCount = ordered.filter((z) => gatewaysForZone(z.id).some((g) => String(g.status).toUpperCase() === 'ONLINE')).length;
+
+  return (
+    <section aria-label="Interactive warehouse map" className="min-w-0 space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="inline-flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1" role="group" aria-label="Zone view">
+          <button
+            type="button"
+            aria-pressed={focusedZoneId === 'ALL'}
+            onClick={() => setFocusedZoneId('ALL')}
+            className={segmentedButton}
+          >
+            All zones
+          </button>
+          {ordered.map((zone) => (
+            <button
+              key={zone.id}
+              type="button"
+              aria-pressed={focusedZoneId === zone.id}
+              onClick={() => setFocusedZoneId(zone.id)}
+              className={segmentedButton}
+            >
+              {zone.name}
+            </button>
+          ))}
+        </div>
+        <div className="flex items-center gap-2 text-xs text-slate-600 tabular-nums">
+          <span className="font-medium text-slate-700">
+            {coveredZoneCount}/{ordered.length} zones online
+          </span>
+          <span aria-hidden="true">·</span>
+          <span className={dataMode === 'DEMO' ? 'font-semibold text-orange-700' : 'font-semibold text-emerald-700'}>
+            {dataMode === 'DEMO' ? 'Simulated telemetry' : 'Live BLE feed'}
+          </span>
+        </div>
+      </div>
+
+      <Warehouse3DView
+        zones={ordered}
+        gateways={gateways}
+        assets={sortedAssets}
+        dataMode={dataMode}
+        selectedAssetId={selectedAssetId}
+        focusedZoneId={focusedZoneId}
+        onSelectAsset={onSelect}
+        onSelectZone={setFocusedZoneId}
+        onOpenZoneModal={onOpenZoneModal}
+      />
+
+      {/* Footer Legend & Unconfirmed Assets */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2 text-xs text-slate-600">
+        {unlocatedAssets.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-medium text-slate-700">Awaiting zone fix:</span>
+            {unlocatedAssets.map((a) => (
+              <button
+                key={a.asset_id}
+                type="button"
+                onClick={() => onSelect(a.asset_id)}
+                className={`rounded border px-2 py-0.5 font-mono text-[11px] transition-colors ${
+                  a.asset_id === selectedAssetId
+                    ? 'border-orange-600 bg-orange-600 text-white'
+                    : 'border-slate-200 bg-white text-slate-800 hover:border-orange-300'
+                }`}
+              >
+                {a.name}
+              </button>
+            ))}
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-600">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-full bg-emerald-500" aria-hidden="true" /> Gateway online
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-full bg-amber-500" aria-hidden="true" /> Offline
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-full bg-[#EA580C]" aria-hidden="true" /> Active cart
+            </span>
+          </div>
+        )}
+        <span className="font-mono text-[11px] tabular-nums text-slate-500">
+          {visibleAssets.length} positioned · {unlocatedAssets.length} unconfirmed
+        </span>
+      </div>
+
+      {/* Floor Asset Quick-Select Cards */}
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" aria-label="Assets on the warehouse floor">
+        {sortedAssets.map((asset, index) => {
+          const zoneName = ordered.find((z) => z.id === asset.current_zone_id)?.name ?? 'Zone unconfirmed';
+          const stale = !asset.last_seen_utc || Date.now() - Date.parse(asset.last_seen_utc) > 30_000;
+          return (
+            <button
+              type="button"
+              key={asset.asset_id}
+              onClick={() => onSelect(asset.asset_id)}
+              aria-pressed={asset.asset_id === selectedAssetId}
+              className={assetListButton}
+            >
+              <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-orange-100 font-mono text-xs font-bold text-orange-950" aria-hidden="true">
+                {index + 1}
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate font-semibold text-slate-900">{asset.name}</span>
+                <span className="block truncate font-normal text-slate-600 tabular-nums">
+                  {stale && zoneName !== 'Zone unconfirmed' ? 'Last known: ' : ''}{zoneName} · {asset.last_seen_utc ? formatRelativeAge(asset.last_seen_utc) : 'Awaiting signal'}
+                </span>
+              </span>
+              {asset.last_rssi != null && (
+                <span className="shrink-0 font-mono text-[11px] font-medium tabular-nums text-slate-500">
+                  {asset.last_rssi} dBm
+                </span>
+              )}
+            </button>
+          );
+        })}
+        {sortedAssets.length === 0 && <p className="text-sm text-slate-600">No assets match the current filters.</p>}
+      </div>
+    </section>
+  );
+}
+
 export const LiveTrackingPage: React.FC = () => {
-  const { dataMode, refreshTick, setActivePage, notify } = useApp();
+  const { dataMode, refreshTick, setActivePage, notify, systemStatus: contextStatus } = useApp();
   const [zones, setZones] = useState<Zone[]>([]);
   const [gateways, setGateways] = useState<Gateway[]>([]);
   const [assets, setAssets] = useState<Asset[]>([]);
   const [beacons, setBeacons] = useState<Beacon[]>([]);
   const [liveTags, setLiveTags] = useState<LiveObservedTag[]>([]);
   const [apiEndpoints, setApiEndpoints] = useState<GatewayApiEndpointStatus[]>([]);
+  const [localSystemStatus, setLocalSystemStatus] = useState<SystemStatusSummary | null>(null);
   const [refreshingApi, setRefreshingApi] = useState(false);
   const [tagSearch, setTagSearch] = useState('');
+  const [mapView, setMapView] = useState<'3d' | 'zones'>('3d');
   const [rawTagModal, setRawTagModal] = useState<LiveObservedTag | null>(null);
-  const [selectedAsset, setSelectedAsset] = useState<AssetDetailPayload | null>(null);
+  const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null);
+  const [assetDetail, setAssetDetail] = useState<{ mode: typeof dataMode; payload: AssetDetailPayload } | null>(null);
+  const selectedAsset = assetDetail?.mode === dataMode && assetDetail.payload.asset.asset_id === selectedAssetId
+    ? assetDetail.payload
+    : null;
   const [loading, setLoading] = useState(true);
 
   const [filterAssetId, setFilterAssetId] = useState('');
@@ -59,7 +293,7 @@ export const LiveTrackingPage: React.FC = () => {
 
   const loadFloor = useCallback(async () => {
     try {
-      const [zRes, gRes, aRes, bRes, sRes] = await Promise.all([
+      const [zRes, gRes, aRes, bRes, sRes, stRes] = await Promise.all([
         apiFetch<{ zones: Zone[] }>('/api/zones'),
         apiFetch<{ gateways: Gateway[] }>('/api/gateways'),
         apiFetch<{ assets: Asset[] }>('/api/assets'),
@@ -68,13 +302,15 @@ export const LiveTrackingPage: React.FC = () => {
           tags: LiveObservedTag[];
           endpoints: GatewayApiEndpointStatus[];
         }>('/api/live-tracking/stream?limit=300'),
+        apiFetch<SystemStatusSummary>('/api/system/status'),
       ]);
-      setZones(zRes.zones);
-      setGateways(gRes.gateways);
-      setAssets(aRes.assets);
-      setBeacons(bRes.beacons);
-      setLiveTags(sRes.tags || []);
-      setApiEndpoints(sRes.endpoints || []);
+      setZones(Array.isArray(zRes?.zones) ? zRes.zones : []);
+      setGateways(Array.isArray(gRes?.gateways) ? gRes.gateways : []);
+      setAssets(Array.isArray(aRes?.assets) ? aRes.assets : []);
+      setBeacons(Array.isArray(bRes?.beacons) ? bRes.beacons : []);
+      setLiveTags(Array.isArray(sRes?.tags) ? sRes.tags : []);
+      setApiEndpoints(Array.isArray(sRes?.endpoints) ? sRes.endpoints : []);
+      setLocalSystemStatus(stRes && typeof stRes === 'object' ? stRes : null);
     } catch {
       // Transient fetch errors are retried automatically by apiFetch and next refreshTick
     } finally {
@@ -107,25 +343,30 @@ export const LiveTrackingPage: React.FC = () => {
     }
   };
 
-  const openAssetInspector = async (assetId: string) => {
-    const detail = await apiFetch<AssetDetailPayload>(`/api/assets/${assetId}`);
-    setSelectedAsset(detail);
-  };
-
   useEffect(() => {
-    if (selectedAsset?.asset.asset_id && refreshTick > 0) {
-      openAssetInspector(selectedAsset.asset.asset_id).catch(() => {});
-    }
-  }, [refreshTick]);
+    if (!selectedAssetId) return;
+    let cancelled = false;
+    apiFetch<AssetDetailPayload>(`/api/assets/${encodeURIComponent(selectedAssetId)}`)
+      .then(payload => {
+        if (!cancelled) setAssetDetail({ mode: dataMode, payload });
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [dataMode, refreshTick, selectedAssetId]);
 
-  const filteredAssets = assets.filter((a) => {
+  const safeZones = Array.isArray(zones) ? zones : [];
+  const safeGateways = Array.isArray(gateways) ? gateways : [];
+  const safeAssets = Array.isArray(assets) ? assets : [];
+  const safeBeacons = Array.isArray(beacons) ? beacons : [];
+
+  const filteredAssets = safeAssets.filter((a) => {
     if (filterAssetId && !`${a.asset_id} ${a.name}`.toLowerCase().includes(filterAssetId.toLowerCase())) return false;
     if (filterZone !== 'ALL' && a.current_zone_name !== filterZone) return false;
     if (alertsOnly && a.anomaly_status !== 'Anomaly' && a.anomaly_status !== 'Critical' && a.anomaly_status !== 'Warning') return false;
     return true;
   });
 
-  const unassignedBeacons = beacons.filter((b) => !b.assigned_asset_id);
+  const unassignedBeacons = safeBeacons.filter((b) => !b.assigned_asset_id);
 
   const openZoneGatewayModal = (zone: Zone) => {
     const slug = zone.name.toUpperCase().replace(/[^A-Z0-9]+/g, '-');
@@ -270,22 +511,22 @@ export const LiveTrackingPage: React.FC = () => {
   };
 
   const inputCls =
-    'text-sm border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100';
+    'text-sm border border-slate-200 rounded-lg px-3 py-1.5 bg-white text-slate-900';
 
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">Live Tracking</h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400">
-            Estimated asset zones from BLE gateway signal strength ({dataMode} Mode · zone-level estimate, not GPS).
+          <h1 className="text-2xl font-bold tracking-tight text-slate-950 sm:text-3xl">Live Tracking</h1>
+          <p className="text-sm text-slate-500">
+            Select a cart to see its zone and signal history.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {dataMode === 'LIVE' && (
             <button
               onClick={() => openQuickAssetModal()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-orange-600 hover:bg-orange-700 rounded-lg"
             >
               <Plus className="w-3.5 h-3.5" /> Add Asset
             </button>
@@ -294,60 +535,57 @@ export const LiveTrackingPage: React.FC = () => {
       </div>
 
       {/* Unified LIVE Status & Quick Setup Bar */}
-      {dataMode === 'LIVE' && (() => {
+      {(() => {
+        const effStatus = localSystemStatus || contextStatus;
         const bleLatestEp = apiEndpoints.find((e) => e.endpoint_key === 'ble_latest');
         const bleLatestStatus = bleLatestEp?.status || 'NOT TESTED';
-        const onlineGwCount = gateways.filter((g) => String(g.status).toUpperCase() === 'ONLINE').length;
+        const onlineGwCount = effStatus?.online_gateways ?? gateways.filter((g) => String(g.status).toUpperCase() === 'ONLINE').length;
         const unmappedGateways = gateways.filter((g) => getGatewayZoneIds(g).length === 0);
-        const latestTagAgeSec = liveTags[0]?.data_freshness_sec ?? null;
+        const latestDataTs = effStatus?.last_data_utc || liveTags[0]?.timestamp || null;
         return (
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3 text-xs">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <span className="font-semibold text-slate-900 dark:text-slate-100">Gateway API:</span>
-                <StatusLabel label={bleLatestStatus} />
-                <span className="text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                  {onlineGwCount}/{gateways.length} Gateways Online
-                </span>
-                {latestTagAgeSec !== null && (
-                  <span className="text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                    · Last data {latestTagAgeSec}s ago
-                  </span>
-                )}
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  disabled={refreshingApi}
-                  onClick={handleRefreshLiveApi}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg disabled:opacity-50"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${refreshingApi ? 'animate-spin' : ''}`} />
-                  {refreshingApi ? 'Syncing...' : 'Sync Now'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActivePage('gateway-api')}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg"
-                >
-                  <Globe className="w-3.5 h-3.5" /> API Monitor
-                </button>
-              </div>
+          <div className="app-panel px-3 py-3 space-y-2 text-xs sm:px-4">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-slate-700">
+              <span className="font-semibold tabular-nums">{onlineGwCount}/{effStatus?.total_gateways ?? gateways.length} gateways online</span>
+              <span className="tabular-nums text-slate-600">Last packet: {latestDataTs ? formatLocalTime(latestDataTs) : 'None received'}</span>
+              {dataMode === 'DEMO' && <StatusLabel label="SIMULATED" />}
             </div>
+            {dataMode === 'LIVE' && (
+              <details className="border-t border-slate-100 pt-2">
+                <summary className="cursor-pointer font-semibold text-orange-900">Gateway tools{unmappedGateways.length > 0 ? ' · ' + unmappedGateways.length + ' unmapped' : ''}</summary>
+                <div className="mt-2 space-y-2">
+                  <div className="flex flex-wrap items-center gap-2"><span>Gateway API</span><StatusLabel label={bleLatestStatus} /></div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={refreshingApi}
+                    onClick={handleRefreshLiveApi}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 font-medium text-white bg-orange-600 hover:bg-orange-700 rounded-lg disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${refreshingApi ? 'animate-spin' : ''}`} />
+                    {refreshingApi ? 'Syncing...' : 'Sync Now'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActivePage('gateway-api')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 font-medium border border-slate-200 text-slate-700 hover:bg-slate-50 rounded-lg"
+                  >
+                    <Globe className="w-3.5 h-3.5" /> API Monitor
+                  </button>
+                </div>
 
-            {bleLatestEp?.last_error && (
-              <div className="text-red-700 dark:text-red-400">API Error: {bleLatestEp.last_error}</div>
+            {dataMode === 'LIVE' && bleLatestEp?.last_error && (
+              <div className="text-red-700">API Error: {bleLatestEp.last_error}</div>
             )}
 
             {/* 1-Click Inline Gateway-to-Zone Mapping */}
-            {unmappedGateways.length > 0 && zones.length > 0 && (
-              <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-2">
-                <span className="inline-flex items-center gap-1.5 font-medium text-amber-700 dark:text-amber-300">
+            {dataMode === 'LIVE' && unmappedGateways.length > 0 && zones.length > 0 && (
+              <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 font-medium text-amber-700">
                   <AlertTriangle className="w-3.5 h-3.5" /> Assign unmapped gateway to a zone:
                 </span>
                 {unmappedGateways.map((gw) => (
-                  <div key={gw.gateway_id} className="inline-flex items-center gap-1.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1">
-                    <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">{gw.gateway_id}</span>
+                  <div key={gw.gateway_id} className="inline-flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1">
+                    <span className="font-mono font-semibold text-slate-800">{gw.gateway_id}</span>
                     <select
                       defaultValue=""
                       disabled={savingZoneGw}
@@ -355,7 +593,7 @@ export const LiveTrackingPage: React.FC = () => {
                         const target = zones.find((z) => String(z.id) === e.target.value);
                         if (target) assignExistingGatewayToZone(gw.gateway_id, target);
                       }}
-                      className="text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-1.5 py-0.5 text-slate-800 dark:text-slate-200"
+                      className="text-xs bg-white border border-slate-200 rounded px-1.5 py-0.5 text-slate-800"
                     >
                       <option value="" disabled>
                         Select zone...
@@ -370,7 +608,7 @@ export const LiveTrackingPage: React.FC = () => {
                       type="button"
                       disabled={savingZoneGw}
                       onClick={() => assignGatewayToAllZones(gw.gateway_id)}
-                      className="px-2 py-0.5 text-[11px] font-medium bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded"
+                      className="px-2 py-0.5 text-[11px] font-medium bg-orange-600 hover:bg-orange-700 disabled:opacity-50 text-white rounded"
                     >
                       All Zones
                     </button>
@@ -380,38 +618,55 @@ export const LiveTrackingPage: React.FC = () => {
             )}
 
             {/* Quick-Bind BLE Tags when unlinked */}
-            {unassignedBeacons.length > 0 && (
-              <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-2">
-                <span className="text-slate-600 dark:text-slate-400">
-                  {assets.length === 0 ? 'Step 2 — Bind a BLE tag to track an asset:' : 'Unbound tags:'}
-                </span>
+            {dataMode === 'LIVE' && unassignedBeacons.length > 0 && (
+              <details className="border-t border-slate-100 pt-2">
+                <summary className="cursor-pointer text-xs font-semibold text-orange-900">Unbound tags ({unassignedBeacons.length})</summary>
+                <div className="mt-2 flex flex-wrap items-center gap-2">
                 {unassignedBeacons.slice(0, 5).map((b) => (
                   <button
                     key={b.beacon_id}
                     onClick={() => openQuickAssetModal(b.beacon_id)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800 text-blue-800 dark:text-blue-200 font-mono hover:bg-blue-100 dark:hover:bg-blue-900/50"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-blue-50 border border-blue-200 text-blue-800 font-mono hover:bg-blue-100"
                   >
                     <Radio className="w-3 h-3" />
                     <span>{b.beacon_id}</span>
                     <span className="text-[10px] opacity-75">+ Bind</span>
                   </button>
                 ))}
-              </div>
+                </div>
+              </details>
+            )}
+                </div>
+              </details>
             )}
           </div>
         );
       })()}
 
-      {/* Simple 3-Control Filter Bar */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3 flex flex-wrap items-center gap-3">
+      {/* Main Floor Map + Slide-over Inspector */}
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-5 items-start">
+        <div className={`${selectedAsset ? 'xl:col-span-2' : 'xl:col-span-3'} app-panel min-w-0 p-3 sm:p-5`}>
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-semibold text-slate-950">Warehouse floor</h2>
+              <p className="text-xs text-slate-600">Showing {filteredAssets.length} of {assets.length} assets</p>
+            </div>
+            <div className="inline-flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1" role="group" aria-label="Warehouse view">
+              <button type="button" aria-pressed={mapView === '3d'} className={segmentedButton} onClick={() => setMapView('3d')}>3D View</button>
+              <button type="button" aria-pressed={mapView === 'zones'} className={segmentedButton} onClick={() => setMapView('zones')}>Zone list</button>
+              {selectedAsset && <a href="#live-asset-inspector" className={segmentedButton + ' xl:hidden'}>Asset details ↓</a>}
+            </div>
+          </div>
+
+          <div className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2">
         <input
           type="text"
-          placeholder="Search asset ID or name..."
+          placeholder="Search assets"
           value={filterAssetId}
           onChange={(e) => setFilterAssetId(e.target.value)}
-          className={`${inputCls} flex-1 min-w-[200px]`}
+          className={`${inputCls} min-h-10 min-w-0 basis-40 flex-1`} aria-label="Search assets"
         />
-        <select value={filterZone} onChange={(e) => setFilterZone(e.target.value)} className={inputCls}>
+        <select value={filterZone} onChange={(e) => setFilterZone(e.target.value)} className={`${inputCls} min-h-10`} aria-label="Filter by zone">
           <option value="ALL">All Zones</option>
           {zones.map((z) => (
             <option key={z.id} value={z.name}>
@@ -422,30 +677,22 @@ export const LiveTrackingPage: React.FC = () => {
         <button
           type="button"
           onClick={() => setAlertsOnly((v) => !v)}
+          aria-pressed={alertsOnly}
           className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors ${
             alertsOnly
-              ? 'bg-red-50 dark:bg-red-950/60 border-red-300 dark:border-red-700 text-red-700 dark:text-red-300'
-              : 'bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+              ? 'bg-red-50 border-red-300 text-red-700'
+              : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
           }`}
         >
-          {alertsOnly ? 'Showing Alerts Only' : 'Alerts Only'}
+          {alertsOnly ? 'Alerts only' : 'Alerts only'}
         </button>
       </div>
 
-      {/* Main Floor Map + Slide-over Inspector */}
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-5 items-start">
-        <div className={`${selectedAsset ? 'xl:col-span-2' : 'xl:col-span-3'} bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 shadow-xs`}>
-          <div className="flex items-center justify-between mb-4">
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Top-Down Warehouse Zone Schematic (Observed Gateway Telemetry)
-            </h2>
-            <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
-              Showing {filteredAssets.length} of {assets.length} assets
-            </span>
-          </div>
-
           {loading ? (
-            <div className="h-[420px] bg-slate-50 dark:bg-slate-800/50 rounded-lg animate-pulse" />
+            <div className="h-52 rounded-xl bg-orange-50 motion-safe:animate-pulse" aria-label="Loading warehouse map" />
+          ) : mapView === '3d' ? (
+            <WarehouseView key={dataMode} zones={safeZones} gateways={safeGateways} assets={filteredAssets}
+              dataMode={dataMode} selectedAssetId={selectedAssetId} onSelect={setSelectedAssetId} onOpenZoneModal={openZoneGatewayModal} />
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4 min-h-[380px]">
               {zones.map((zone) => {
@@ -454,33 +701,33 @@ export const LiveTrackingPage: React.FC = () => {
                 return (
                   <div
                     key={zone.id}
-                    className="border border-slate-200 dark:border-slate-800 rounded-xl bg-slate-50/70 dark:bg-slate-950/60 p-4 flex flex-col justify-between min-h-[360px]"
+                    className="border border-slate-200 rounded-xl bg-slate-50/70 p-4 flex flex-col justify-between min-h-[360px]"
                   >
                     <div>
-                      <div className="flex items-center justify-between pb-2.5 border-b border-slate-200 dark:border-slate-800 gap-2">
+                      <div className="flex items-center justify-between pb-2.5 border-b border-slate-200 gap-2">
                         <div>
-                          <div className="text-xs font-mono text-slate-500 dark:text-slate-400">{zone.zone_code}</div>
-                          <div className="text-base font-bold text-slate-900 dark:text-slate-100">{zone.name}</div>
+                          <div className="text-xs font-mono text-slate-500">{zone.zone_code}</div>
+                          <div className="text-base font-bold text-slate-900">{zone.name}</div>
                         </div>
                         <div className="flex items-center gap-2.5">
                           <button
                             type="button"
                             onClick={() => openZoneGatewayModal(zone)}
-                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md"
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 rounded-md"
                             title={`Manage gateways in ${zone.name}`}
                           >
                             <Plus className="w-3 h-3" /> Gateways
                           </button>
                           <div className="text-right">
-                            <div className="text-lg font-mono font-bold tabular-nums text-blue-700 dark:text-blue-400">{zoneAssets.length}</div>
-                            <div className="text-[11px] text-slate-500 dark:text-slate-400">Assets</div>
+                            <div className="text-lg font-mono font-bold tabular-nums text-orange-700">{zoneAssets.length}</div>
+                            <div className="text-[11px] text-slate-500">Assets</div>
                           </div>
                         </div>
                       </div>
 
                       <div className="mt-3 space-y-1.5">
                         {zoneGateways.length === 0 ? (
-                          <div className="text-xs text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 rounded-lg px-2.5 py-2 flex items-center justify-between gap-2">
+                          <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-2 flex items-center justify-between gap-2">
                             <span>No BLE gateway assigned to {zone.name}</span>
                             <button
                               type="button"
@@ -496,17 +743,17 @@ export const LiveTrackingPage: React.FC = () => {
                             return (
                               <div
                                 key={gw.gateway_id}
-                                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg px-2.5 py-2 text-xs space-y-1"
+                                className="bg-white border border-slate-200 rounded-lg px-2.5 py-2 text-xs space-y-1"
                               >
                                 <div className="flex items-center justify-between gap-2">
-                                  <span className="inline-flex items-center gap-1.5 font-mono text-slate-800 dark:text-slate-200 truncate">
-                                    <Router className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                                  <span className="inline-flex items-center gap-1.5 font-mono text-slate-800 truncate">
+                                    <Router className="w-3.5 h-3.5 text-orange-600 shrink-0" />
                                     {gw.gateway_id}
                                   </span>
                                   <StatusLabel label={gw.status} />
                                 </div>
                                 {!isOnline && (
-                                  <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                                  <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
                                     <span className="truncate" title={gw.connection_error || 'Awaiting physical packet or heartbeat'}>
                                       {gw.connection_error
                                         ? gw.connection_error
@@ -518,7 +765,7 @@ export const LiveTrackingPage: React.FC = () => {
                                       <button
                                         type="button"
                                         onClick={() => reconnectGatewayQuick(gw.gateway_id)}
-                                        className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-medium border border-slate-200 dark:border-slate-700 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300"
+                                        className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-medium border border-slate-200 rounded hover:bg-slate-100 text-slate-700"
                                         title="Reconnect / Listen"
                                       >
                                         <RefreshCw className="w-2.5 h-2.5" /> Connect
@@ -526,7 +773,7 @@ export const LiveTrackingPage: React.FC = () => {
                                       <button
                                         type="button"
                                         onClick={() => setActivePage('gateways')}
-                                        className="px-1.5 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400 hover:underline"
+                                        className="px-1.5 py-0.5 text-[10px] font-medium text-orange-600 hover:underline"
                                       >
                                         Setup
                                       </button>
@@ -541,7 +788,7 @@ export const LiveTrackingPage: React.FC = () => {
 
                       <div className="mt-4 space-y-2.5">
                         {zoneAssets.length === 0 ? (
-                          <div className="py-10 text-center text-xs text-slate-400 dark:text-slate-500 border border-dashed border-slate-200 dark:border-slate-800 rounded-lg">
+                          <div className="py-10 text-center text-xs text-slate-400 border border-dashed border-slate-200 rounded-lg">
                             No assets currently estimated in {zone.name}
                           </div>
                         ) : (
@@ -551,33 +798,38 @@ export const LiveTrackingPage: React.FC = () => {
                             return (
                               <button
                                 key={asset.asset_id}
-                                onClick={() => openAssetInspector(asset.asset_id)}
+                                onClick={() => setSelectedAssetId(asset.asset_id)}
                                 className={`w-full text-left p-3 rounded-xl border transition-all ${
                                   isSelected
-                                    ? 'bg-blue-50 dark:bg-blue-950/50 border-blue-500 shadow-xs'
+                                    ? 'bg-orange-50 border-orange-500 shadow-xs'
                                     : isAlert
-                                    ? 'bg-white dark:bg-slate-900 border-red-300 dark:border-red-800 hover:border-red-400'
-                                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-blue-400 dark:hover:border-blue-600'
+                                    ? 'bg-white border-red-300 hover:border-red-400'
+                                    : 'bg-white border-slate-200 hover:border-orange-400'
                                 }`}
                               >
                                 <div className="flex items-center justify-between gap-2">
-                                  <span className="inline-flex items-center gap-2 font-mono text-xs font-bold text-slate-900 dark:text-slate-100">
-                                    <Package className={`w-4 h-4 ${isAlert ? 'text-red-600 dark:text-red-400' : 'text-blue-600 dark:text-blue-400'}`} />
+                                  <span className="inline-flex items-center gap-2 font-mono text-xs font-bold text-slate-900">
+                                    <Package className={`w-4 h-4 ${isAlert ? 'text-red-600' : 'text-orange-600'}`} />
                                     {asset.asset_id}
                                   </span>
                                   <StatusLabel label={asset.anomaly_status} />
                                 </div>
-                                <div className="mt-1 text-xs text-slate-600 dark:text-slate-400 truncate">
+                                <div className="mt-1 text-xs text-slate-600 truncate">
                                   {asset.name} · {asset.beacon_id || 'No Beacon'}
                                 </div>
-                                <div className="mt-2 flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                                  <span>Conf: {Math.round(asset.zone_confidence * 100)}%</span>
+                                <div className="mt-2 flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-500">
+                                  <span>
+                                    Conf: {Math.round(asset.zone_confidence * 100)}% ·{' '}
+                                    <strong className="text-slate-700">
+                                      {asset.confidence_category || (asset.zone_confidence >= 0.78 ? 'High' : asset.zone_confidence >= 0.55 ? 'Medium' : 'Needs Check')}
+                                    </strong>
+                                  </span>
                                   <span>RSSI: {asset.last_rssi ?? '—'} dBm</span>
                                   <span>{formatRelativeAge(asset.last_seen_utc)}</span>
                                 </div>
                                 {asset.uncertainty_reason && (
-                                  <div className="mt-1.5 text-[11px] text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 rounded px-2 py-1">
-                                    Uncertainty: {asset.uncertainty_reason}
+                                  <div className="mt-1.5 text-[11px] text-amber-700 bg-amber-50 rounded px-2 py-1">
+                                    Needs Check: {asset.uncertainty_reason}
                                   </div>
                                 )}
                               </button>
@@ -587,7 +839,7 @@ export const LiveTrackingPage: React.FC = () => {
                       </div>
                     </div>
 
-                    <div className="mt-4 pt-2 border-t border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400 flex justify-between font-mono tabular-nums">
+                    <div className="mt-4 pt-2 border-t border-slate-200 text-[11px] text-slate-500 flex justify-between font-mono tabular-nums">
                       <span>Expected dwell: {formatDuration(zone.expected_dwell_sec)}</span>
                       <span>Max: {formatDuration(zone.max_dwell_sec)}</span>
                     </div>
@@ -597,9 +849,9 @@ export const LiveTrackingPage: React.FC = () => {
             </div>
           )}
 
-          {filteredAssets.some((a) => !a.current_zone_id) && (
-            <div className="mt-4 p-4 border border-slate-200 dark:border-slate-800 rounded-xl bg-slate-50 dark:bg-slate-950/60">
-              <div className="text-xs font-semibold text-slate-700 dark:text-slate-300 mb-2">
+          {mapView === 'zones' && filteredAssets.some((a) => !a.current_zone_id) && (
+            <div className="mt-4 p-4 border border-slate-200 rounded-xl bg-slate-50">
+              <div className="text-xs font-semibold text-slate-700 mb-2">
                 Assets Without Confirmed Zone Estimate (Insufficient / Unobserved Telemetry)
               </div>
               <div className="flex flex-wrap gap-2">
@@ -608,8 +860,8 @@ export const LiveTrackingPage: React.FC = () => {
                   .map((a) => (
                     <button
                       key={a.asset_id}
-                      onClick={() => openAssetInspector(a.asset_id)}
-                      className="px-3 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg text-xs font-mono text-slate-800 dark:text-slate-200 hover:border-blue-400"
+                      onClick={() => setSelectedAssetId(a.asset_id)}
+                      className="px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-mono text-slate-800 hover:border-blue-400"
                     >
                       {a.asset_id} ({a.beacon_id || 'Unassigned'})
                     </button>
@@ -621,18 +873,18 @@ export const LiveTrackingPage: React.FC = () => {
 
         {/* Detailed Asset Information Panel */}
         {selectedAsset && (
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 shadow-xs space-y-4">
-            <div className="flex items-start justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
+          <div id="live-asset-inspector" className="app-panel min-w-0 scroll-mt-24 space-y-4 p-4 sm:p-5">
+            <div className="flex items-start justify-between gap-2 pb-3 border-b border-slate-200">
               <div>
-                <div className="text-xs font-mono text-blue-700 dark:text-blue-400 font-semibold">{selectedAsset.asset.asset_id}</div>
-                <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">{selectedAsset.asset.name}</h3>
-                <div className="text-xs text-slate-500 dark:text-slate-400">
+                <div className="text-xs font-mono text-orange-700 font-semibold">{selectedAsset.asset.asset_id}</div>
+                <h3 className="text-base font-bold text-slate-900">{selectedAsset.asset.name}</h3>
+                <div className="text-xs text-slate-500">
                   {selectedAsset.asset.asset_type} · Beacon {selectedAsset.asset.beacon_id || 'None'}
                 </div>
               </div>
               <button
-                onClick={() => setSelectedAsset(null)}
-                className="p-1 text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 rounded-lg"
+                onClick={() => setSelectedAssetId(null)}
+                className="p-1 text-slate-400 hover:text-slate-800 rounded-lg"
                 aria-label="Close inspector"
               >
                 <X className="w-4 h-4" />
@@ -640,75 +892,91 @@ export const LiveTrackingPage: React.FC = () => {
             </div>
 
             <div className="grid grid-cols-2 gap-3 text-xs">
-              <div className="p-2.5 bg-slate-50 dark:bg-slate-800/60 rounded-lg">
-                <div className="text-slate-500 dark:text-slate-400">Estimated Zone</div>
-                <div className="font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
+              <div className="p-2.5 bg-slate-50 rounded-lg">
+                <div className="text-slate-500">Estimated zone</div>
+                <div className="font-semibold text-slate-900 mt-0.5">
                   {selectedAsset.asset.current_zone_name || 'Unconfirmed'}
                 </div>
               </div>
-              <div className="p-2.5 bg-slate-50 dark:bg-slate-800/60 rounded-lg">
-                <div className="text-slate-500 dark:text-slate-400">Previous Zone</div>
-                <div className="font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
+              <div className="p-2.5 bg-slate-50 rounded-lg">
+                <div className="text-slate-500">Previous zone</div>
+                <div className="font-semibold text-slate-900 mt-0.5">
                   {selectedAsset.asset.previous_zone_name || 'None'}
                 </div>
               </div>
-              <div className="p-2.5 bg-slate-50 dark:bg-slate-800/60 rounded-lg">
-                <div className="text-slate-500 dark:text-slate-400">Current Dwell</div>
-                <div className="font-mono font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
+              <div className="p-2.5 bg-slate-50 rounded-lg">
+                <div className="text-slate-500">Current dwell</div>
+                <div className="font-mono font-semibold text-slate-900 mt-0.5">
                   {formatDuration(selectedAsset.asset.dwell_sec)}
                 </div>
               </div>
-              <div className="p-2.5 bg-slate-50 dark:bg-slate-800/60 rounded-lg">
-                <div className="text-slate-500 dark:text-slate-400">Anomaly Score</div>
-                <div className="font-mono font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
+              <div className="p-2.5 bg-slate-50 rounded-lg">
+                <div className="text-slate-500">Anomaly score</div>
+                <div className="font-mono font-semibold text-slate-900 mt-0.5">
                   {selectedAsset.asset.anomaly_score} / 100
                 </div>
               </div>
             </div>
 
             {selectedAsset.eta && (
-              <div className="p-3 border border-slate-200 dark:border-slate-800 rounded-lg space-y-1 text-xs">
+              <div className="p-3 border border-slate-200 rounded-lg space-y-1 text-xs">
                 <div className="flex items-center justify-between">
-                  <span className="font-semibold text-slate-900 dark:text-slate-100">Predicted Dispatch ETA</span>
+                  <span className="font-semibold text-slate-900">Predicted Dispatch ETA</span>
                   <StatusLabel label={selectedAsset.eta.delay_risk} />
                 </div>
-                <div className="font-mono text-sm font-bold text-blue-700 dark:text-blue-400">
+                <div className="font-mono text-sm font-bold text-orange-700">
                   {selectedAsset.eta.is_data_insufficient || selectedAsset.eta.predicted_dispatch_sec < 0
                     ? 'Data Insufficient'
                     : selectedAsset.eta.predicted_dispatch_sec === 0
                     ? 'At Dispatch'
                     : `${formatDuration(selectedAsset.eta.predicted_dispatch_sec)} (${formatDuration(selectedAsset.eta.interval_low_sec)}–${formatDuration(selectedAsset.eta.interval_high_sec)})`}
                 </div>
-                <p className="text-slate-600 dark:text-slate-300">{selectedAsset.eta.reason}</p>
+                <p className="text-slate-600">{selectedAsset.eta.reason}</p>
               </div>
             )}
 
-            {selectedAsset.asset.zone_probabilities && Object.keys(selectedAsset.asset.zone_probabilities).length > 0 && (
-              <div>
-                <div className="text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Zone Signal Probabilities</div>
-                <div className="space-y-1">
-                  {Object.entries(selectedAsset.asset.zone_probabilities).map(([zName, prob]) => (
-                    <div key={zName} className="flex items-center justify-between text-xs">
-                      <span className="text-slate-700 dark:text-slate-300">{zName}</span>
-                      <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100">{Math.round(Number(prob) * 100)}%</span>
-                    </div>
-                  ))}
+            {selectedAsset.asset.zone_probabilities && Object.keys(selectedAsset.asset.zone_probabilities).length > 0 && (() => {
+              const entries = Object.entries(selectedAsset.asset.zone_probabilities);
+              const total = entries.reduce((acc, [, v]) => acc + Math.max(0, Number(v) || 0), 0);
+              const normalized = entries.map(([zName, v]) => [
+                zName,
+                total > 0 ? Math.max(0, Number(v) || 0) / total : 1 / entries.length,
+              ] as const);
+              const sumCheck = normalized.reduce((acc, [, p]) => acc + p, 0);
+              return (
+                <div>
+                  <div className="flex items-center justify-between text-xs font-semibold text-slate-700 mb-1.5">
+                    <span>Zone Signal Probabilities</span>
+                    <span className="font-mono text-[11px] font-normal text-slate-500">
+                      Σ = {sumCheck.toFixed(3)}
+                    </span>
+                  </div>
+                  <div className="space-y-1">
+                    {normalized.map(([zName, prob]) => (
+                      <div key={zName} className="flex items-center justify-between text-xs">
+                        <span className="text-slate-700">{zName}</span>
+                        <span className="font-mono tabular-nums text-slate-900">
+                          {prob.toFixed(3)} ({Math.round(prob * 100)}%)
+                        </span>
+                      </div>
+                    ))}
+                  </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
 
             <div>
-              <div className="text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Recent Movement Trail</div>
+              <div className="text-xs font-semibold text-slate-700 mb-1.5">Recent Movement Trail</div>
               {selectedAsset.movements.length === 0 ? (
-                <div className="text-xs text-slate-400 dark:text-slate-500">No transitions recorded yet.</div>
+                <div className="text-xs text-slate-400">No transitions recorded yet.</div>
               ) : (
                 <div className="space-y-1.5 max-h-36 overflow-y-auto">
                   {selectedAsset.movements.slice(0, 6).map((m) => (
-                    <div key={m.id} className="flex items-center justify-between text-xs py-1 border-b border-slate-100 dark:border-slate-800">
-                      <span className="text-slate-800 dark:text-slate-200">
+                    <div key={m.id} className="flex items-center justify-between text-xs py-1 border-b border-slate-100">
+                      <span className="text-slate-800">
                         {m.from_zone_name || 'Start'} → {m.to_zone_name || 'Unknown'}
                       </span>
-                      <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                      <span className="font-mono text-[11px] text-slate-500">
                         {formatLocalTime(m.transition_ts_utc)}
                       </span>
                     </div>
@@ -717,11 +985,13 @@ export const LiveTrackingPage: React.FC = () => {
               )}
             </div>
 
+            <SignalHistory samples={selectedAsset.recentRssi} simulated={dataMode === 'DEMO'} />
+
             <div>
-              <div className="text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Recent RSSI &amp; IMU Samples</div>
+              <div className="text-xs font-semibold text-slate-700 mb-1.5">Recent RSSI &amp; IMU Samples</div>
               <div className="space-y-1 max-h-32 overflow-y-auto font-mono text-[11px]">
                 {selectedAsset.recentRssi.slice(0, 6).map((r, i) => (
-                  <div key={i} className="flex items-center justify-between text-slate-600 dark:text-slate-400">
+                  <div key={i} className="flex items-center justify-between text-slate-600">
                     <span>{r.gateway_id}</span>
                     <span>{r.rssi_dbm} dBm</span>
                     <span>{formatRelativeAge(r.ts_utc)}</span>
@@ -742,39 +1012,41 @@ export const LiveTrackingPage: React.FC = () => {
             .includes(tagSearch.toLowerCase());
         });
         return (
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xs overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+          <details className="app-panel overflow-hidden">
+            <summary className="cursor-pointer px-4 py-3.5 text-sm font-semibold text-slate-900">Raw BLE telemetry <span className="ml-2 text-xs font-normal text-slate-600">{liveTags.length} tags</span></summary>
+            <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  Live BLE Tag Stream (BLE Latest API)
+                <h2 className="text-sm font-semibold text-slate-900">
+                  Latest BLE observations
                 </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
+                <p className="text-xs text-slate-500">
                   Latest normalized BLE observations from physical gateways. Estimated zone is shown only when the reporting gateway is mapped to a zone and online.
                 </p>
               </div>
               <div className="flex items-center gap-2">
                 <input
                   type="text"
-                  placeholder="Filter tag ID, gateway, zone..."
+                  aria-label="Filter BLE observations"
+                  placeholder="Filter tags, gateways, zones"
                   value={tagSearch}
                   onChange={(e) => setTagSearch(e.target.value)}
-                  className="text-xs border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  className="text-xs border border-slate-200 rounded-lg px-3 py-1.5 bg-white text-slate-900"
                 />
-                <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                <span className="text-xs font-mono tabular-nums text-slate-500">
                   {matchingTags.length} tags
                 </span>
               </div>
             </div>
 
             {matchingTags.length === 0 ? (
-              <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+              <div className="p-8 text-center text-xs text-slate-500">
                 No live BLE tag observations available. Click &quot;Refresh BLE Latest&quot; or verify API connectivity in Gateway API Monitor.
               </div>
             ) : (
               <div className="overflow-x-auto max-h-[420px]">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
-                    <tr className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 font-medium">
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-medium">
                       <th className="py-2.5 px-4">BLE Tag ID</th>
                       <th className="py-2.5 px-3">Gateway ID</th>
                       <th className="py-2.5 px-3">Gateway Status</th>
@@ -786,35 +1058,35 @@ export const LiveTrackingPage: React.FC = () => {
                       <th className="py-2.5 px-4 text-right">Raw</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                  <tbody className="divide-y divide-slate-100">
                     {matchingTags.slice(0, 300).map((t) => (
-                      <tr key={`${t.tag_id}-${t.gateway_id}`} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                        <td className="py-2 px-4 font-mono font-semibold text-blue-700 dark:text-blue-400">
+                      <tr key={`${t.tag_id}-${t.gateway_id}`} className="hover:bg-slate-50">
+                        <td className="py-2 px-4 font-mono font-semibold text-blue-700">
                           <div>{t.tag_id}</div>
                           {(t.temp_c !== null || t.battery_pct !== null) && (
-                            <div className="text-[10px] font-normal text-slate-500 dark:text-slate-400">
+                            <div className="text-[10px] font-normal text-slate-500">
                               {t.battery_pct !== null ? `Bat ${t.battery_pct}%` : ''}
                               {t.battery_pct !== null && t.temp_c !== null ? ' · ' : ''}
                               {t.temp_c !== null ? `${t.temp_c}°C` : ''}
                             </div>
                           )}
                         </td>
-                        <td className="py-2 px-3 font-mono text-slate-800 dark:text-slate-200">{t.gateway_id}</td>
+                        <td className="py-2 px-3 font-mono text-slate-800">{t.gateway_id}</td>
                         <td className="py-2 px-3">
                           <StatusLabel label={t.gateway_status} />
                         </td>
-                        <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
+                        <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-slate-900">
                           {t.rssi_dbm} dBm
                         </td>
-                        <td className="py-2 px-3 font-mono tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap" title={`Raw: ${t.raw_timestamp}`}>
+                        <td className="py-2 px-3 font-mono tabular-nums text-slate-600 whitespace-nowrap" title={`Raw: ${t.raw_timestamp}`}>
                           {formatLocalTime(t.timestamp)}
                         </td>
-                        <td className="py-2 px-3 font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                        <td className="py-2 px-3 font-mono tabular-nums text-slate-500 whitespace-nowrap">
                           {formatRelativeAge(t.timestamp)}
                         </td>
                         <td className="py-2 px-3">
                           {t.estimated_zone ? (
-                            <span className="font-medium text-emerald-700 dark:text-emerald-400">{t.estimated_zone}</span>
+                            <span className="font-medium text-emerald-700">{t.estimated_zone}</span>
                           ) : (
                             <StatusLabel label={t.zone_estimation_status} />
                           )}
@@ -823,8 +1095,8 @@ export const LiveTrackingPage: React.FC = () => {
                           {t.bound_asset_id ? (
                             <button
                               type="button"
-                              onClick={() => openAssetInspector(t.bound_asset_id!)}
-                              className="font-mono font-semibold text-blue-700 dark:text-blue-400 hover:underline"
+                              onClick={() => setSelectedAssetId(t.bound_asset_id!)}
+                              className="font-mono font-semibold text-blue-700 hover:underline"
                             >
                               {t.bound_asset_id}
                             </button>
@@ -832,7 +1104,7 @@ export const LiveTrackingPage: React.FC = () => {
                             <button
                               type="button"
                               onClick={() => openQuickAssetModal(t.tag_id)}
-                              className="text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline"
+                              className="text-[11px] font-medium text-blue-600 hover:underline"
                             >
                               + Bind Asset
                             </button>
@@ -842,7 +1114,7 @@ export const LiveTrackingPage: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => setRawTagModal(t)}
-                            className="p-1 text-slate-500 dark:text-slate-400 hover:text-blue-700 dark:hover:text-blue-400"
+                            className="p-1 text-slate-500 hover:text-blue-700"
                             title="Inspect Raw BLE Payload"
                           >
                             <Code2 className="w-3.5 h-3.5 inline" />
@@ -854,27 +1126,27 @@ export const LiveTrackingPage: React.FC = () => {
                 </table>
               </div>
             )}
-          </div>
+          </details>
         );
       })()}
 
       {/* Assign / Add Gateway to Zone Modal */}
       {zoneModalTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 dark:bg-black/70 p-4 overflow-y-auto">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-lg max-w-lg w-full p-6 space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 overflow-y-auto">
+          <div className="bg-white border border-slate-200 rounded-xl shadow-lg max-w-lg w-full p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
               <div>
-                <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                <h3 className="text-base font-semibold text-slate-900">
                   Assign BLE Gateway to {zoneModalTarget.zone_code} ({zoneModalTarget.name})
                 </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
+                <p className="text-xs text-slate-500">
                   Link an existing gateway or register a new GAO BLE gateway for {zoneModalTarget.name}.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setZoneModalTarget(null)}
-                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                className="p-1 text-slate-400 hover:text-slate-700"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -882,7 +1154,7 @@ export const LiveTrackingPage: React.FC = () => {
 
             {gateways.length > 0 && (
               <div className="space-y-2">
-                <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                <div className="text-xs font-semibold text-slate-700">
                   Assign Existing Gateway to {zoneModalTarget.name}
                 </div>
                 <div className="space-y-1.5 max-h-48 overflow-y-auto">
@@ -893,11 +1165,11 @@ export const LiveTrackingPage: React.FC = () => {
                     return (
                       <div
                         key={gw.gateway_id}
-                        className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs"
+                        className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 text-xs"
                       >
                         <div className="min-w-0">
-                          <div className="font-mono font-semibold text-slate-900 dark:text-slate-100">{gw.gateway_id}</div>
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          <div className="font-mono font-semibold text-slate-900">{gw.gateway_id}</div>
+                          <div className="text-[11px] text-slate-500 truncate">
                             {gw.name} · Zones: {gw.assigned_zone_names?.join(', ') || gw.assigned_zone_name || 'Unassigned'}
                           </div>
                         </div>
@@ -907,7 +1179,7 @@ export const LiveTrackingPage: React.FC = () => {
                               type="button"
                               disabled={savingZoneGw}
                               onClick={() => assignGatewayToAllZones(gw.gateway_id)}
-                              className="px-2 py-1 text-[11px] font-medium border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100 dark:hover:bg-blue-900/60 disabled:opacity-50 rounded"
+                              className="px-2 py-1 text-[11px] font-medium border border-blue-200 text-blue-700 bg-blue-50 hover:bg-blue-100 disabled:opacity-50 rounded"
                             >
                               All Zones
                             </button>
@@ -917,7 +1189,7 @@ export const LiveTrackingPage: React.FC = () => {
                               type="button"
                               disabled={savingZoneGw}
                               onClick={() => removeGatewayFromZone(gw.gateway_id, zoneModalTarget)}
-                              className="px-2.5 py-1 text-[11px] font-medium border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-50 rounded"
+                              className="px-2.5 py-1 text-[11px] font-medium border border-red-200 text-red-700 hover:bg-red-50 disabled:opacity-50 rounded"
                             >
                               Remove
                             </button>
@@ -926,7 +1198,7 @@ export const LiveTrackingPage: React.FC = () => {
                               type="button"
                               disabled={savingZoneGw}
                               onClick={() => assignExistingGatewayToZone(gw.gateway_id, zoneModalTarget)}
-                              className="px-2.5 py-1 text-[11px] font-medium bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded"
+                              className="px-2.5 py-1 text-[11px] font-medium bg-orange-600 hover:bg-orange-700 disabled:opacity-50 text-white rounded"
                             >
                               Assign to {zoneModalTarget.name}
                             </button>
@@ -939,37 +1211,37 @@ export const LiveTrackingPage: React.FC = () => {
               </div>
             )}
 
-            <form onSubmit={createGatewayForZone} className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-800">
-              <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+            <form onSubmit={createGatewayForZone} className="space-y-3 pt-2 border-t border-slate-200">
+              <div className="text-xs font-semibold text-slate-700">
                 Or Register a New Gateway in {zoneModalTarget.name}
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">Gateway ID / MAC *</label>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Gateway ID / MAC *</label>
                   <input
                     required
                     value={newGwId}
                     onChange={(e) => setNewGwId(e.target.value)}
-                    className="w-full text-xs font-mono border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    className="w-full text-xs font-mono border border-slate-200 rounded-lg px-2.5 py-1.5 bg-white text-slate-900"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">Gateway Name *</label>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Gateway Name *</label>
                   <input
                     required
                     value={newGwName}
                     onChange={(e) => setNewGwName(e.target.value)}
-                    className="w-full text-xs border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    className="w-full text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-white text-slate-900"
                   />
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">Protocol</label>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Protocol</label>
                   <select
                     value={newGwProtocol}
                     onChange={(e) => setNewGwProtocol(e.target.value as GatewayProtocol)}
-                    className="w-full text-xs border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    className="w-full text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-white text-slate-900"
                   >
                     <option value="HTTP_REST">GAO HTTP POST Push</option>
                     <option value="MQTT">MQTT Broker</option>
@@ -977,7 +1249,7 @@ export const LiveTrackingPage: React.FC = () => {
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
                     {newGwProtocol === 'MQTT' ? 'MQTT Broker URL' : 'Gateway Host / Label'}
                   </label>
                   {newGwProtocol === 'MQTT' ? (
@@ -985,26 +1257,26 @@ export const LiveTrackingPage: React.FC = () => {
                       required
                       value={newGwMqttBroker}
                       onChange={(e) => setNewGwMqttBroker(e.target.value)}
-                      className="w-full text-xs font-mono border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                      className="w-full text-xs font-mono border border-slate-200 rounded-lg px-2.5 py-1.5 bg-white text-slate-900"
                     />
                   ) : (
                     <input
                       required
                       value={newGwIp}
                       onChange={(e) => setNewGwIp(e.target.value)}
-                      className="w-full text-xs font-mono border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                      className="w-full text-xs font-mono border border-slate-200 rounded-lg px-2.5 py-1.5 bg-white text-slate-900"
                     />
                   )}
                 </div>
               </div>
               {newGwProtocol === 'MQTT' && (
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">MQTT Topic</label>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">MQTT Topic</label>
                   <input
                     required
                     value={newGwMqttTopic}
                     onChange={(e) => setNewGwMqttTopic(e.target.value)}
-                    className="w-full text-xs font-mono border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    className="w-full text-xs font-mono border border-slate-200 rounded-lg px-2.5 py-1.5 bg-white text-slate-900"
                   />
                 </div>
               )}
@@ -1015,7 +1287,7 @@ export const LiveTrackingPage: React.FC = () => {
                     setZoneModalTarget(null);
                     setActivePage('gateways');
                   }}
-                  className="text-xs text-blue-600 dark:text-blue-400 hover:underline"
+                  className="text-xs text-blue-600 hover:underline"
                 >
                   Open Full Gateway Management
                 </button>
@@ -1023,14 +1295,14 @@ export const LiveTrackingPage: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setZoneModalTarget(null)}
-                    className="px-3 py-1.5 text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 rounded-lg"
+                    className="px-3 py-1.5 text-xs font-medium bg-slate-100 text-slate-700 rounded-lg"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
                     disabled={savingZoneGw}
-                    className="px-3.5 py-1.5 text-xs font-medium bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white rounded-lg"
+                    className="px-3.5 py-1.5 text-xs font-medium bg-orange-600 hover:bg-orange-700 disabled:opacity-60 text-white rounded-lg"
                   >
                     {savingZoneGw ? 'Saving...' : `Create in ${zoneModalTarget.name}`}
                   </button>
@@ -1043,39 +1315,39 @@ export const LiveTrackingPage: React.FC = () => {
 
       {/* Quick Register Live Asset & Bind Beacon Modal */}
       {showAssetModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 dark:bg-black/70 p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
           <form
             onSubmit={handleQuickCreateAsset}
-            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-lg max-w-md w-full p-6 space-y-3.5"
+            className="bg-white border border-slate-200 rounded-xl shadow-lg max-w-md w-full p-6 space-y-3.5"
           >
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+              <h3 className="text-base font-semibold text-slate-900">
                 Register Asset &amp; Bind BLE Beacon ({dataMode})
               </h3>
               <button
                 type="button"
                 onClick={() => setShowAssetModal(false)}
-                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                className="p-1 text-slate-400 hover:text-slate-700"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Asset ID *</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Asset ID *</label>
                 <input
                   required
                   value={assetIdInput}
                   onChange={(e) => setAssetIdInput(e.target.value)}
-                  className="w-full text-sm font-mono border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  className="w-full text-sm font-mono border border-slate-200 rounded-lg px-3 py-1.5 bg-white text-slate-900"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Asset Type *</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Asset Type *</label>
                 <select
                   value={assetTypeInput}
                   onChange={(e) => setAssetTypeInput(e.target.value)}
-                  className="w-full text-sm border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  className="w-full text-sm border border-slate-200 rounded-lg px-3 py-1.5 bg-white text-slate-900"
                 >
                   <option value="Material Cart">Material Cart</option>
                   <option value="Storage Tote">Storage Tote</option>
@@ -1085,24 +1357,24 @@ export const LiveTrackingPage: React.FC = () => {
               </div>
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Asset Name *</label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Asset Name *</label>
               <input
                 required
                 value={assetNameInput}
                 onChange={(e) => setAssetNameInput(e.target.value)}
                 placeholder="e.g. Receiving Trolley 01"
-                className="w-full text-sm border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                className="w-full text-sm border border-slate-200 rounded-lg px-3 py-1.5 bg-white text-slate-900"
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+              <label className="block text-xs font-medium text-slate-700 mb-1">
                 Physical BLE Beacon MAC / ID
               </label>
               <input
                 value={assetBeaconInput}
                 onChange={(e) => setAssetBeaconInput(e.target.value)}
                 placeholder="AC:23:3F:A1:22:33"
-                className="w-full text-sm font-mono border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                className="w-full text-sm font-mono border border-slate-200 rounded-lg px-3 py-1.5 bg-white text-slate-900"
               />
               {unassignedBeacons.length > 0 && (
                 <div className="mt-1.5 flex flex-wrap gap-1.5">
@@ -1111,7 +1383,7 @@ export const LiveTrackingPage: React.FC = () => {
                       type="button"
                       key={b.beacon_id}
                       onClick={() => setAssetBeaconInput(b.beacon_id)}
-                      className="px-2 py-0.5 text-[11px] font-mono rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-blue-100 dark:hover:bg-blue-900/50"
+                      className="px-2 py-0.5 text-[11px] font-mono rounded bg-slate-100 text-slate-700 hover:bg-blue-100"
                     >
                       Use {b.beacon_id}
                     </button>
@@ -1123,14 +1395,14 @@ export const LiveTrackingPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setShowAssetModal(false)}
-                className="px-3.5 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 rounded-lg"
+                className="px-3.5 py-2 text-xs font-medium bg-slate-100 text-slate-700 rounded-lg"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={savingAsset}
-                className="px-4 py-2 text-xs font-medium bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white rounded-lg"
+                className="px-4 py-2 text-xs font-medium bg-orange-600 hover:bg-orange-700 disabled:opacity-60 text-white rounded-lg"
               >
                 {savingAsset ? 'Saving...' : 'Register Asset'}
               </button>
@@ -1141,21 +1413,21 @@ export const LiveTrackingPage: React.FC = () => {
 
       {/* Raw BLE Tag Observation Modal */}
       {rawTagModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 dark:bg-black/70 p-4">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-lg max-w-xl w-full p-5 space-y-3">
-            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-2.5">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="bg-white border border-slate-200 rounded-xl shadow-lg max-w-xl w-full p-5 space-y-3">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-2.5">
               <div>
-                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 font-mono">
+                <h3 className="text-sm font-bold text-slate-900 font-mono">
                   Tag {rawTagModal.tag_id} · Gateway {rawTagModal.gateway_id}
                 </h3>
-                <div className="text-xs text-slate-500 dark:text-slate-400">
+                <div className="text-xs text-slate-500">
                   RSSI {rawTagModal.rssi_dbm} dBm · Raw time: {rawTagModal.raw_timestamp}
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setRawTagModal(null)}
-                className="p-1 text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
+                className="p-1 text-slate-400 hover:text-slate-800"
               >
                 <X className="w-4 h-4" />
               </button>

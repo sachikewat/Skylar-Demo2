@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { Download, Info, Check, Search as SearchIcon, MessageSquare, ShieldAlert, AlertTriangle } from 'lucide-react';
+import { Download, Check, Search as SearchIcon, MessageSquare, ShieldAlert, AlertTriangle } from 'lucide-react';
 import { apiFetch, exportRowsToCsv, formatLocalTime } from '../lib/api.js';
 import { useApp } from '../context/AppContext.js';
 import { StatusLabel } from '../components/StatusBadge.js';
@@ -9,6 +9,7 @@ export const AnomaliesPage: React.FC = () => {
   const { dataMode, refreshTick, notify, setActivePage } = useApp();
   const [anomalies, setAnomalies] = useState<Anomaly[]>([]);
   const [actions, setActions] = useState<OperatorAction[]>([]);
+  const [movementEvidence, setMovementEvidence] = useState<{ sample_size: number; last_observed_utc: string | null } | null>(null);
   const [dataSufficiency, setDataSufficiency] = useState<DataSufficiencyReport | null>(null);
   const [selected, setSelected] = useState<Anomaly | null>(null);
   const [severityFilter, setSeverityFilter] = useState('ALL');
@@ -17,9 +18,15 @@ export const AnomaliesPage: React.FC = () => {
   const [commentText, setCommentText] = useState('');
 
   const load = useCallback(async () => {
-    const res = await apiFetch<{ anomalies: Anomaly[]; operatorActions: OperatorAction[]; dataSufficiency?: DataSufficiencyReport }>('/api/anomalies');
+    const res = await apiFetch<{
+      anomalies: Anomaly[];
+      operatorActions: OperatorAction[];
+      movementEvidence?: { sample_size: number; last_observed_utc: string | null };
+      dataSufficiency?: DataSufficiencyReport;
+    }>('/api/anomalies');
     setAnomalies(res.anomalies);
     setActions(res.operatorActions);
+    setMovementEvidence(res.movementEvidence ?? null);
     setDataSufficiency(res.dataSufficiency || null);
     if (selected) {
       const updated = res.anomalies.find((a) => a.anomaly_uid === selected.anomaly_uid);
@@ -48,15 +55,55 @@ export const AnomaliesPage: React.FC = () => {
   const filtered = anomalies.filter((a) => {
     if (severityFilter !== 'ALL' && a.severity !== severityFilter) return false;
     if (statusFilter !== 'ALL' && a.status !== statusFilter) return false;
-    if (search && !`${a.anomaly_uid} ${a.asset_id} ${a.anomaly_type} ${a.explanation}`.toLowerCase().includes(search.toLowerCase())) {
+    if (
+      search &&
+      !`${a.anomaly_uid} ${a.asset_id} ${a.anomaly_type} ${a.explanation} ${a.trigger_condition || ''}`
+        .toLowerCase()
+        .includes(search.toLowerCase())
+    ) {
       return false;
     }
     return true;
   });
 
-  const selectedActions = selected
-    ? actions.filter((act) => act.entity_id === selected.anomaly_uid)
-    : [];
+  const selectedActions = selected ? actions.filter((act) => act.entity_id === selected.anomaly_uid) : [];
+
+  const renderEmptyState = () => {
+    if (anomalies.length === 0 && !movementEvidence?.sample_size) {
+      return (
+        <div className="p-12 text-center space-y-2">
+          <ShieldAlert className="w-7 h-7 text-slate-300 dark:text-slate-600 mx-auto" />
+          <div className="text-sm font-medium text-slate-700 dark:text-slate-300">
+            No movement data available.
+          </div>
+          <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+            Workflow compliance cannot be verified until BLE observations and zone transitions are recorded in {dataMode === 'DEMO' ? 'SIMULATED' : 'LIVE'} mode.
+          </p>
+        </div>
+      );
+    }
+    if (anomalies.length === 0) {
+      return (
+        <div className="p-12 text-center space-y-2">
+          <ShieldAlert className="w-7 h-7 text-emerald-500 dark:text-emerald-400 mx-auto" />
+          <div className="text-sm font-medium text-slate-800 dark:text-slate-200">
+            {dataMode === 'DEMO'
+              ? 'No anomalies detected in observed simulated movements.'
+              : 'No anomalies detected in observed movements.'}
+          </div>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            n={movementEvidence?.sample_size} observed zone transitions · {dataMode === 'DEMO' ? 'SIMULATED' : 'REAL'} · Last transition {movementEvidence?.last_observed_utc ? formatLocalTime(movementEvidence.last_observed_utc) : 'unavailable'}
+          </p>
+        </div>
+      );
+    }
+    return (
+      <div className="p-12 text-center space-y-2">
+        <ShieldAlert className="w-7 h-7 text-slate-300 dark:text-slate-600 mx-auto" />
+        <div className="text-sm font-medium text-slate-700 dark:text-slate-300">No anomalies match the selected filters</div>
+      </div>
+    );
+  };
 
   return (
     <div className="space-y-5">
@@ -64,7 +111,7 @@ export const AnomaliesPage: React.FC = () => {
         <div>
           <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">Workflow Anomaly Detection</h1>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            Markov route-sequence scoring paired with deterministic workflow rules and operator incident audit trail ({dataMode} DATA).
+            Flags unusual asset movement and deviations from expected workflows ({dataMode === 'DEMO' ? 'SIMULATED DATA' : 'LIVE DATA'}).
           </p>
         </div>
         <button
@@ -73,14 +120,6 @@ export const AnomaliesPage: React.FC = () => {
         >
           <Download className="w-3.5 h-3.5" /> Export Incidents CSV
         </button>
-      </div>
-
-      {/* Scoring Methodology Transparency Notice */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 flex items-start gap-2.5 text-xs text-slate-600 dark:text-slate-400">
-        <Info className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
-        <span>
-          <strong className="text-slate-900 dark:text-slate-100">Anomaly Score Calibration Note:</strong> Scores (0–100) represent a weighted composite of Markov transition surprise (<code className="font-mono text-slate-800 dark:text-slate-200">0.55 × markov_score</code>) and deterministic rule violation severity (<code className="font-mono text-slate-800 dark:text-slate-200">0.45 × rules_score</code>). This is an uncalibrated operational ranking index, not a calibrated statistical probability.
-        </span>
       </div>
 
       {dataMode === 'LIVE' && dataSufficiency && !dataSufficiency.sufficient_for_anomaly && (
@@ -111,20 +150,27 @@ export const AnomaliesPage: React.FC = () => {
           <SearchIcon className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
-            placeholder="Search Anomaly ID, Asset, Type..."
+            placeholder="Search Anomaly ID, Asset, Trigger, Type..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             className="w-full pl-9 pr-3 py-1.5 text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 rounded-lg"
           />
         </div>
-        <select value={severityFilter} onChange={(e) => setSeverityFilter(e.target.value)} className="text-sm border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+        <select
+          value={severityFilter}
+          onChange={(e) => setSeverityFilter(e.target.value)}
+          className="text-sm border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+        >
           <option value="ALL">All Severities</option>
-          <option value="Critical">Critical</option>
           <option value="High">High</option>
           <option value="Medium">Medium</option>
           <option value="Low">Low</option>
         </select>
-        <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="text-sm border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+        <select
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value)}
+          className="text-sm border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+        >
           <option value="ALL">All Statuses</option>
           <option value="Open">Open</option>
           <option value="Acknowledged">Acknowledged</option>
@@ -137,13 +183,7 @@ export const AnomaliesPage: React.FC = () => {
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-5 items-start">
         <div className={`${selected ? 'xl:col-span-2' : 'xl:col-span-3'} bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xs overflow-hidden`}>
           {filtered.length === 0 ? (
-            <div className="p-12 text-center space-y-2">
-              <ShieldAlert className="w-7 h-7 text-slate-300 dark:text-slate-600 mx-auto" />
-              <div className="text-sm font-medium text-slate-700 dark:text-slate-300">No workflow anomalies detected</div>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                All observed live movements currently comply with configured workflow rules.
-              </p>
-            </div>
+            renderEmptyState()
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
@@ -155,6 +195,7 @@ export const AnomaliesPage: React.FC = () => {
                     <th className="py-2.5 px-3">Detected</th>
                     <th className="py-2.5 px-3">Current → Expected</th>
                     <th className="py-2.5 px-3 text-right">Score (M / R)</th>
+                    <th className="py-2.5 px-3">Confidence</th>
                     <th className="py-2.5 px-3">Severity</th>
                     <th className="py-2.5 px-4">Status</th>
                   </tr>
@@ -180,6 +221,9 @@ export const AnomaliesPage: React.FC = () => {
                         <span className="text-slate-400 dark:text-slate-500"> ({an.markov_score}/{an.rules_score})</span>
                       </td>
                       <td className="py-2.5 px-3">
+                        <StatusLabel label={an.confidence_category || 'Needs Check'} />
+                      </td>
+                      <td className="py-2.5 px-3">
                         <StatusLabel label={an.severity} />
                       </td>
                       <td className="py-2.5 px-4">
@@ -200,14 +244,22 @@ export const AnomaliesPage: React.FC = () => {
               <div>
                 <div className="text-xs font-mono font-semibold text-blue-700 dark:text-blue-400">{selected.anomaly_uid} · {selected.asset_id}</div>
                 <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">{selected.anomaly_type}</h2>
-                <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{selected.model_version}</div>
               </div>
-              <StatusLabel label={selected.severity} />
+              <div className="flex flex-col items-end gap-1">
+                <StatusLabel label={selected.severity} />
+                <StatusLabel label={selected.confidence_category || 'Needs Check'} />
+              </div>
             </div>
 
             <div className="space-y-2 text-xs">
+              {selected.trigger_condition && (
+                <div className="p-2.5 bg-slate-100 dark:bg-slate-800/80 rounded-lg border border-slate-200 dark:border-slate-700">
+                  <div className="font-semibold text-slate-800 dark:text-slate-200">Trigger Condition</div>
+                  <div className="text-slate-600 dark:text-slate-300 mt-0.5">{selected.trigger_condition}</div>
+                </div>
+              )}
               <div className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-lg space-y-1">
-                <div className="font-semibold text-slate-800 dark:text-slate-200">Explanation</div>
+                <div className="font-semibold text-slate-800 dark:text-slate-200">Why Classified as Anomalous</div>
                 <p className="text-slate-600 dark:text-slate-300 leading-relaxed">{selected.explanation}</p>
               </div>
               <div className="grid grid-cols-3 gap-2 font-mono tabular-nums text-center">
@@ -216,7 +268,7 @@ export const AnomaliesPage: React.FC = () => {
                   <div className="text-sm font-bold text-slate-900 dark:text-slate-100">{selected.anomaly_score}</div>
                 </div>
                 <div className="p-2 bg-slate-50 dark:bg-slate-800/60 rounded-lg">
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Markov</div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Route History</div>
                   <div className="text-sm font-bold text-blue-700 dark:text-blue-400">{selected.markov_score}</div>
                 </div>
                 <div className="p-2 bg-slate-50 dark:bg-slate-800/60 rounded-lg">
@@ -235,9 +287,9 @@ export const AnomaliesPage: React.FC = () => {
               <div className="p-2.5 bg-blue-50 dark:bg-blue-950/50 border border-blue-100 dark:border-blue-900 rounded-lg text-blue-900 dark:text-blue-200">
                 <strong>Recommended Action:</strong> {selected.recommended_action}
               </div>
-              {selected.uncertainty_note && (
+              {(selected.abstention_reason || selected.uncertainty_note) && (
                 <div className="p-2.5 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-900 rounded-lg text-amber-800 dark:text-amber-300">
-                  <strong>Uncertainty:</strong> {selected.uncertainty_note}
+                  <strong>Abstention / Uncertainty Reason:</strong> {selected.abstention_reason || selected.uncertainty_note}
                 </div>
               )}
             </div>

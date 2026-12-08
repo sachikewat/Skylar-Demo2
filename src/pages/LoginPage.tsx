@@ -3,7 +3,7 @@ import { AlertCircle, Eye, EyeOff } from 'lucide-react';
 import { apiFetch } from '../lib/api.js';
 import { useApp } from '../context/AppContext.js';
 
-const field = 'min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-950 focus:outline-2 focus:outline-offset-2 focus:outline-violet-700';
+const field = 'min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-950 focus:outline-2 focus:outline-offset-2 focus:outline-orange-700';
 const label = 'mb-1.5 block text-sm font-medium text-slate-800';
 
 export const LoginPage: React.FC = () => {
@@ -111,19 +111,19 @@ export const LoginPage: React.FC = () => {
               </div>
             </div>
             <label className="flex min-h-8 items-center gap-2.5 text-sm text-slate-700">
-              <input type="checkbox" checked={rememberMe} onChange={event => setRememberMe(event.target.checked)} className="size-4 accent-violet-700" />
+              <input type="checkbox" checked={rememberMe} onChange={event => setRememberMe(event.target.checked)} className="size-4 accent-orange-700" />
               Keep me signed in on this browser
             </label>
             {error && <p role="alert" className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">
               <AlertCircle size={17} className="mt-0.5 shrink-0" aria-hidden="true" />{error}
             </p>}
-            <button type="submit" disabled={submitting} className="min-h-11 w-full rounded-lg bg-violet-700 px-3 font-semibold text-white hover:bg-violet-800 disabled:opacity-60">
+            <button type="submit" disabled={submitting} className="min-h-11 w-full rounded-lg bg-orange-700 px-3 font-semibold text-white hover:bg-orange-800 disabled:opacity-60">
               {submitting ? 'Please wait…' : submitLabel}
             </button>
           </form>
           <div className="mt-5 border-t border-slate-200 pt-4 text-sm text-slate-600">
             {creating ? 'Already have an account?' : setupRequired ? 'Setting up this installation?' : 'Need an account?'}{' '}
-            <button type="button" disabled={submitting} onClick={switchForm} className="rounded font-semibold text-violet-800 hover:underline">
+            <button type="button" disabled={submitting} onClick={switchForm} className="rounded font-semibold text-orange-800 hover:underline">
               {creating ? 'Sign in' : setupRequired ? 'Create administrator' : 'Create account'}
             </button>
           </div>

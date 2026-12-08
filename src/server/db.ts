@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import Database from 'better-sqlite3';
+import { PostgresDatabase } from './postgres.ts';
 import { hashPassword, isProductionRuntime, verifyPassword } from './crypto.ts';
 import type { DataMode } from '../types/index.ts';
 
@@ -9,6 +10,10 @@ function resolveDataDir(): { dataDir: string; dbPath: string; existedBeforeBoot:
   const targetDir = configured ? path.resolve(configured) : path.resolve(process.cwd(), 'data');
   const targetDbPath = path.join(targetDir, 'ble_analytics.db');
   const existedBeforeBoot = fs.existsSync(targetDbPath);
+
+  if (process.env.DATABASE_URL?.trim()) {
+    return { dataDir: targetDir, dbPath: targetDbPath, existedBeforeBoot };
+  }
 
   if (!fs.existsSync(targetDir)) {
     fs.mkdirSync(targetDir, { recursive: true });
@@ -155,7 +160,13 @@ function openHealthyDatabase(dbPath: string): Database.Database {
   return conn;
 }
 
-export const db = openHealthyDatabase(DB_PATH);
+const databaseUrl = process.env.DATABASE_URL?.trim();
+export const databaseBackend = databaseUrl ? 'postgres' : 'sqlite';
+if (databaseUrl) console.log('[DB] Opening PostgreSQL storage');
+// The query methods used here share the synchronous SQLite statement interface.
+export const db = databaseUrl
+  ? new PostgresDatabase(databaseUrl) as unknown as Database.Database
+  : openHealthyDatabase(DB_PATH);
 
 db.pragma('journal_mode = WAL');
 db.pragma('synchronous = NORMAL');
@@ -1649,8 +1660,9 @@ export function seedLiveStructureIfEmpty() {
     `).run();
 
     db.prepare(`
-      UPDATE OR IGNORE gateway_zones
-      SET gateway_id = REPLACE(gateway_id, ':', '')
+      INSERT OR IGNORE INTO gateway_zones (gateway_id, zone_id, data_mode, created_at)
+      SELECT REPLACE(gateway_id, ':', ''), zone_id, data_mode, created_at
+      FROM gateway_zones
       WHERE data_mode = 'LIVE' AND gateway_id LIKE '%:%'
     `).run();
     db.prepare(`
@@ -1905,7 +1917,7 @@ export function resetDemoData() {
   tx();
 }
 
-export function initDatabase() {
+function initializeSchemaAndSeed() {
   runMigrations();
   seedRolesAndUsers();
   seedModelsAndSettings();
@@ -1916,4 +1928,15 @@ export function initDatabase() {
   if (demoZoneCount === 0) {
     resetDemoData();
   }
+}
+
+export function initDatabase() {
+  if (databaseBackend === 'sqlite') {
+    initializeSchemaAndSeed();
+    return;
+  }
+  db.transaction(() => {
+    db.exec('SELECT pg_advisory_xact_lock(735031182)');
+    initializeSchemaAndSeed();
+  })();
 }

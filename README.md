@@ -147,3 +147,24 @@ This repository includes both a production `Dockerfile` and a `render.yaml` Blue
 - `GET /api/eta`, `GET /api/congestion`, `GET /api/workflows` — Predictive & workflow endpoints.
 - `GET /api/events`, `GET /api/explorer`, `GET /api/reports/:reportType` — Audit stream, raw explorer, and reports.
 - `POST /api/simulator/{start,pause,resume,stop,reset,replay,inject}` — Demo simulator controls.
+
+## PostgreSQL on Render
+
+Set `DATABASE_URL` to the database's Internal Database URL when the web service and database
+are in the same Render region. Set stable, independent `JWT_SECRET` and `CREDENTIALS_SECRET`
+values in the service's environment. Reuse the original encryption secret if the backup
+contains encrypted gateway credentials. Local installations continue to use SQLite when
+`DATABASE_URL` is unset.
+
+To migrate an existing installation, keep the original SQLite backup and import it into an
+empty PostgreSQL database before starting the web service on PostgreSQL. Use the correctly
+configured secrets and a reachable PostgreSQL URL. Run:
+
+```sh
+node src/server/migrateSqliteToPostgres.ts /path/to/ble_analytics.db
+```
+
+Use a SQLite backup created with SQLite's backup feature or copied after a clean shutdown.
+The importer preserves primary keys and password hashes, verifies row counts, and refuses
+to overwrite a database that already contains app records. Keep the backup until an
+existing account signs in and the Live movement and ETA counts match after a restart.

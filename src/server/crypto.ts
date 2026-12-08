@@ -25,7 +25,8 @@ export function isProductionRuntime(): boolean {
 }
 
 function isManagedRuntimeFallbackAllowed(): boolean {
-  return Boolean(process.env.K_SERVICE || process.env.RENDER || process.env.RENDER_SERVICE_ID);
+  return !process.env.DATABASE_URL?.trim() &&
+    Boolean(process.env.K_SERVICE || process.env.RENDER || process.env.RENDER_SERVICE_ID);
 }
 
 function resolveRuntimeSecretsPath(): string {

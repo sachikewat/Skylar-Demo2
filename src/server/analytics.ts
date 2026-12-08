@@ -685,7 +685,7 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
        FROM raw_ble_observations r
        JOIN gateways g ON g.gateway_id = r.gateway_id AND g.data_mode = r.data_mode
        WHERE r.beacon_id = ? AND r.data_mode = ? AND r.ts_utc >= ? AND r.is_duplicate = 0
-       GROUP BY r.gateway_id`
+       GROUP BY r.gateway_id, g.assigned_zone_id, g.status`
     )
     .all(input.beacon_id, dataMode, windowCutoff) as Array<{
     gateway_id: string;

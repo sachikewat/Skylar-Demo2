@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { db, getGatewayZonesMap, isGatewayIgnored } from './db.ts';
 import { countCompletedCycles, learnRemainingTime, learnStageDwell, learnZoneFlow } from './forecastHistory.ts';
+import { forecastReceivingToStorage } from './receivingStageForecast.ts';
 import { realtimeHub } from './realtime.ts';
 import {
   MARKOV_MODEL_VERSION,
@@ -1340,6 +1341,10 @@ function computeAndStoreEtaForAsset(params: EtaComputationParams): {
       : 1.0;
 
   const currentIdx = expectedSeq.indexOf(nowZone.name);
+  const receivingStageForecast = dataMode === 'LIVE' && currentIdx >= 0 &&
+    nowZone.name === 'Receiving' && expectedSeq[currentIdx + 1] === 'Storage'
+    ? forecastReceivingToStorage(dwellSec, parsedTsMs)
+    : null;
   let stageSampleCount = 0;
   let remainingSec = 0;
   let reason = '';
@@ -1432,6 +1437,7 @@ function computeAndStoreEtaForAsset(params: EtaComputationParams): {
       zoneOccupancy,
       trainingSampleCount: history.sampleCount,
       stageSampleCount,
+      receivingStageForecast,
     }),
     receivedAtUtc,
     dataMode

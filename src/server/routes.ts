@@ -2019,13 +2019,17 @@ export function createApiRouter() {
       .all(mode) as Array<Record<string, unknown>>;
 
     res.json({
-      predictions: rows.map(({ model_version, feature_snapshot_json, ...r }) => ({
-        ...r,
-        is_baseline_estimate: Boolean(r.is_baseline_estimate),
-        is_data_insufficient: Boolean(r.is_data_insufficient),
-        training_sample_count: Number(JSON.parse(String(feature_snapshot_json || '{}')).trainingSampleCount ?? 0),
-        stage_sample_count: Number(JSON.parse(String(feature_snapshot_json || '{}')).stageSampleCount ?? 0),
-      })),
+      predictions: rows.map(({ model_version, feature_snapshot_json, ...r }) => {
+        const features = JSON.parse(String(feature_snapshot_json || '{}'));
+        return {
+          ...r,
+          is_baseline_estimate: Boolean(r.is_baseline_estimate),
+          is_data_insufficient: Boolean(r.is_data_insufficient),
+          training_sample_count: Number(features.trainingSampleCount ?? 0),
+          stage_sample_count: Number(features.stageSampleCount ?? 0),
+          receiving_stage_forecast: mode === 'LIVE' ? (features.receivingStageForecast ?? null) : null,
+        };
+      }),
       dataSufficiency: gatewayApiService.getDataSufficiencyReport(mode),
       config: {
         enabled,

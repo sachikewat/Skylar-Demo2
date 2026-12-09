@@ -125,6 +125,49 @@ async function loginAdmin(baseUrl: string): Promise<string> {
   return body.token;
 }
 
+test('Receiving-to-Storage model is persisted for Live, while Dispatch and Demo keep their own forecasts', async () => {
+  const dataDir = createTempDataDir();
+  const server = await startTestServer({ DATA_DIR: dataDir });
+  try {
+    const token = await loginAdmin(server.baseUrl);
+    const entered = new Date().toISOString();
+    const sqlite = new Database(path.join(dataDir, 'ble_analytics.db'));
+    try {
+      sqlite.prepare(`
+        INSERT INTO assets (asset_id, name, asset_type, beacon_id, current_zone_id, zone_entered_at_utc, data_mode, created_at)
+        SELECT 'STAGE-FIXTURE', 'Test asset', 'Cart', 'STAGE-BEACON', id, ?, 'LIVE', ?
+        FROM zones WHERE name = 'Receiving' AND data_mode = 'LIVE'
+      `).run(entered, entered);
+      const addPacket = sqlite.prepare(`
+        INSERT INTO raw_ble_observations (beacon_id, gateway_id, ts_utc, received_at_utc, rssi_dbm, payload_json, data_mode)
+        VALUES ('STAGE-BEACON', 'STAGE-GATEWAY', ?, ?, -60, '{}', 'LIVE')
+      `);
+      addPacket.run(entered, entered);
+      addPacket.run(entered, entered);
+    } finally {
+      sqlite.close();
+    }
+
+    const headers = { Authorization: `Bearer ${token}`, 'x-data-mode': 'LIVE' };
+    const recompute = await fetch(`${server.baseUrl}/api/models/recompute`, { method: 'POST', headers });
+    assert.equal(recompute.status, 200);
+    const live = await (await fetch(`${server.baseUrl}/api/eta`, { headers })).json();
+    const prediction = live.predictions.find((item: { asset_id: string }) => item.asset_id === 'STAGE-FIXTURE');
+    assert.ok(prediction.predicted_dispatch_sec >= prediction.receiving_stage_forecast.remaining_seconds);
+    assert.equal(prediction.receiving_stage_forecast.model_version, 'receiving-to-storage-v1');
+    assert.ok(prediction.receiving_stage_forecast.comparable_samples >= 10);
+    assert.equal(prediction.is_baseline_estimate, true);
+
+    const demo = await (await fetch(`${server.baseUrl}/api/eta`, {
+      headers: { ...headers, 'x-data-mode': 'DEMO' },
+    })).json();
+    assert.ok(demo.predictions.length > 0);
+    assert.ok(demo.predictions.every((item: { receiving_stage_forecast: unknown }) => item.receiving_stage_forecast === null));
+  } finally {
+    await server.stop();
+  }
+});
+
 after(() => {
   for (const proc of activeProcs) {
     if (proc.exitCode === null && !proc.killed) {

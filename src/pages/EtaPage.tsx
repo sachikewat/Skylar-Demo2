@@ -195,7 +195,20 @@ export const EtaPage: React.FC = () => {
                           ? p.stage_sample_count ? 'Baseline with stage history' : 'Baseline Estimate'
                           : `History-based Estimate (${p.training_sample_count} cycles)`}
                       </td>
-                      <td className="py-3 px-4 text-slate-600 max-w-xs">{p.reason}</td>
+                      <td className="py-3 px-4 text-slate-600 max-w-xs">
+                        {p.reason}
+                        {p.receiving_stage_forecast && (
+                          <div className="mt-1 text-slate-900">
+                            Estimated time from Receiving to Storage{' '}
+                            <strong>{formatDuration(p.receiving_stage_forecast.remaining_seconds)}</strong>
+                            <div className="text-slate-500">
+                              {p.receiving_stage_forecast.comparable_samples} comparable observations.
+                              {' '}Mean test error {p.receiving_stage_forecast.heldout_mae_seconds}s
+                              {' '}across {p.receiving_stage_forecast.heldout_trip_count} held-out trips.
+                            </div>
+                          </div>
+                        )}
+                      </td>
                     </tr>
                   );
                 })}

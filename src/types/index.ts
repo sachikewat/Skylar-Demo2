@@ -272,6 +272,13 @@ export interface Anomaly {
 export interface EtaPrediction {
   training_sample_count?: number;
   stage_sample_count?: number;
+  receiving_stage_forecast?: {
+    remaining_seconds: number;
+    comparable_samples: number;
+    model_version: string;
+    heldout_mae_seconds: number;
+    heldout_trip_count: number;
+  } | null;
   id: number;
   asset_id: string;
   asset_name?: string;

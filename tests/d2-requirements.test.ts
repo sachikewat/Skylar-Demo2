@@ -168,6 +168,41 @@ test('Receiving-to-Storage model is persisted for Live, while Dispatch and Demo 
   }
 });
 
+test('raw telemetry time range reads historical packets and preserves data-mode isolation', async () => {
+  const dataDir = createTempDataDir();
+  const server = await startTestServer({ DATA_DIR: dataDir });
+  try {
+    const token = await loginAdmin(server.baseUrl);
+    const database = new Database(path.join(dataDir, 'ble_analytics.db'));
+    try {
+      const insert = database.prepare(`
+        INSERT INTO raw_ble_observations (beacon_id, gateway_id, ts_utc, received_at_utc, rssi_dbm, payload_json, data_mode)
+        VALUES (?, 'TEST-GATEWAY', ?, ?, -60, '{}', ?)
+      `);
+      for (const [id, time, mode] of [
+        ['OLD', '2026-12-07T03:04:05.000Z', 'LIVE'],
+        ['BOUNDARY', '2026-12-07T03:04:06.000Z', 'LIVE'],
+        ['DEMO', '2026-12-07T03:04:05.000Z', 'DEMO'],
+      ]) {
+        insert.run(id, time, time, mode);
+      }
+    } finally {
+      database.close();
+    }
+    const headers = { Authorization: `Bearer ${token}` };
+    const query = new URLSearchParams({ rawFrom: '2026-12-07T03:04:05Z', rawBefore: '2026-12-07T03:04:06Z' });
+    const live = await fetch(`${server.baseUrl}/api/explorer?${query}&mode=LIVE`, { headers });
+    assert.equal(live.status, 200);
+    assert.deepEqual((await live.json()).rawObservations.map((row: { beacon_id: string }) => row.beacon_id), ['OLD']);
+    const demo = await fetch(`${server.baseUrl}/api/explorer?${query}&mode=DEMO`, { headers });
+    assert.deepEqual((await demo.json()).rawObservations.map((row: { beacon_id: string }) => row.beacon_id), ['DEMO']);
+    const invalid = await fetch(`${server.baseUrl}/api/explorer?rawBefore=invalid`, { headers });
+    assert.equal(invalid.status, 400);
+  } finally {
+    await server.stop();
+  }
+});
+
 after(() => {
   for (const proc of activeProcs) {
     if (proc.exitCode === null && !proc.killed) {

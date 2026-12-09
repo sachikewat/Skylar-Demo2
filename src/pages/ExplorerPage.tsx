@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Download, Search } from 'lucide-react';
 import { apiFetch, exportRowsToCsv, formatLocalTime } from '../lib/api.js';
 import { useApp } from '../context/AppContext.js';
@@ -12,21 +12,34 @@ export const ExplorerPage: React.FC = () => {
   const [inference, setInference] = useState<Array<Record<string, unknown>>>([]);
   const [search, setSearch] = useState('');
   const [selectedJson, setSelectedJson] = useState<string | null>(null);
+  const [fromInput, setFromInput] = useState('');
+  const [beforeInput, setBeforeInput] = useState('');
+  const [range, setRange] = useState({ from: '', before: '' });
+  const [rangeError, setRangeError] = useState('');
+  const [loadError, setLoadError] = useState('');
 
-  const load = useCallback(async () => {
-    const res = await apiFetch<{
+  useEffect(() => {
+    const request = new AbortController();
+    const params = new URLSearchParams({ limit: '150' });
+    if (range.from) params.set('rawFrom', range.from);
+    if (range.before) params.set('rawBefore', range.before);
+    apiFetch<{
       rawObservations: RawObservation[];
       normalizedEvents: NormalizedEvent[];
       aiInference: Array<Record<string, unknown>>;
-    }>('/api/explorer?limit=150');
-    setRawObs(res.rawObservations);
-    setNormEvents(res.normalizedEvents);
-    setInference(res.aiInference);
-  }, []);
-
-  useEffect(() => {
-    load().catch(() => {});
-  }, [dataMode, refreshTick, load]);
+    }>(`/api/explorer?${params}`, { modeOverride: dataMode, signal: request.signal })
+      .then(res => {
+        if (request.signal.aborted) return;
+        setRawObs(res.rawObservations);
+        setNormEvents(res.normalizedEvents);
+        setInference(res.aiInference);
+        setLoadError('');
+      })
+      .catch(error => {
+        if (!request.signal.aborted) setLoadError(error instanceof Error ? error.message : 'Unable to load telemetry.');
+      });
+    return () => request.abort();
+  }, [dataMode, refreshTick, range]);
 
   const filterMatch = (obj: unknown) => {
     if (!search.trim()) return true;
@@ -97,12 +110,55 @@ export const ExplorerPage: React.FC = () => {
         </div>
       </div>
 
+      {tab === 'raw' && (
+        <form
+          className="flex flex-wrap items-end gap-3 text-xs text-slate-700 dark:text-slate-300"
+          onSubmit={event => {
+            event.preventDefault();
+            const from = fromInput ? new Date(`${fromInput}Z`).toISOString() : '';
+            const before = beforeInput ? new Date(`${beforeInput}Z`).toISOString() : '';
+            if (from && before && from >= before) {
+              setRangeError('Choose an end time after the start time.');
+              return;
+            }
+            setRangeError('');
+            setRawObs([]);
+            setSelectedJson(null);
+            setRange({ from, before });
+          }}
+        >
+          <label className="grid gap-1">
+            From (UTC)
+            <input type="datetime-local" step="1" value={fromInput} onChange={event => setFromInput(event.target.value)}
+              className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 dark:border-slate-700 dark:bg-slate-900" />
+          </label>
+          <label className="grid gap-1">
+            Before (UTC)
+            <input type="datetime-local" step="1" value={beforeInput} onChange={event => setBeforeInput(event.target.value)}
+              className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 dark:border-slate-700 dark:bg-slate-900" />
+          </label>
+          <button type="submit" className="rounded-lg bg-blue-700 px-3 py-2 font-medium text-white">Apply time range</button>
+          {(range.from || range.before) && (
+            <button type="button" className="px-2 py-2 underline" onClick={() => {
+              setFromInput('');
+              setBeforeInput('');
+              setRangeError('');
+              setRawObs([]);
+              setSelectedJson(null);
+              setRange({ from: '', before: '' });
+            }}>Clear time range</button>
+          )}
+          {rangeError && <p role="alert" className="text-red-700 dark:text-red-400">{rangeError}</p>}
+        </form>
+      )}
+      {loadError && <p role="alert" className="text-xs text-red-700 dark:text-red-400">{loadError}</p>}
+
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 items-start">
         <div className={`${selectedJson ? 'lg:col-span-2' : 'lg:col-span-3'} bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xs overflow-hidden`}>
           {tab === 'raw' && (
             <div className="overflow-x-auto max-h-[520px]">
               {filteredRaw.length === 0 ? (
-                <div className="p-10 text-center text-xs text-slate-500 dark:text-slate-400">No raw BLE observations recorded in {dataMode} mode yet.</div>
+                <div className="p-10 text-center text-xs text-slate-500 dark:text-slate-400">No raw BLE observations match this view in {dataMode} mode.</div>
               ) : (
                 <table className="w-full text-left border-collapse text-xs font-mono tabular-nums">
                   <thead>

@@ -2227,11 +2227,26 @@ export function createApiRouter() {
 
   router.get('/explorer', (req: AuthedRequest, res: Response) => {
     const mode = getDataMode(req);
-    const limit = Math.min(200, Math.max(10, Number(req.query.limit || 60)));
+    const requestedLimit = Number(req.query.limit ?? 60);
+    const limit = Number.isFinite(requestedLimit) ? Math.min(200, Math.max(10, Math.trunc(requestedLimit))) : 60;
+    const boundaries = [req.query.rawFrom, req.query.rawBefore];
+    if (boundaries.some(value => value !== undefined && (
+      typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/.test(value) ||
+      !Number.isFinite(Date.parse(value))
+    ))) {
+      return res.status(400).json({ error: 'Use UTC timestamps for the raw BLE observation range.' });
+    }
+    const [from, before] = boundaries.map(value => typeof value === 'string' ? new Date(value).toISOString() : null);
+    if (from && before && from >= before) {
+      return res.status(400).json({ error: 'The end of the range must be after its start.' });
+    }
 
     const rawObservations = db
-      .prepare('SELECT * FROM raw_ble_observations WHERE data_mode = ? ORDER BY ts_utc DESC LIMIT ?')
-      .all(mode, limit);
+      .prepare(`SELECT * FROM raw_ble_observations WHERE data_mode = ?
+        ${from ? 'AND ts_utc >= ?' : ''}
+        ${before ? 'AND ts_utc < ?' : ''}
+        ORDER BY ts_utc DESC, id DESC LIMIT ?`)
+      .all(mode, ...[from, before].filter(Boolean), limit);
 
     const normalizedEvents = db
       .prepare(

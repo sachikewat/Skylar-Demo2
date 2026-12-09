@@ -12,8 +12,6 @@ export const ExplorerPage: React.FC = () => {
   const [inference, setInference] = useState<Array<Record<string, unknown>>>([]);
   const [search, setSearch] = useState('');
   const [selectedJson, setSelectedJson] = useState<string | null>(null);
-  const [fromInput, setFromInput] = useState('');
-  const [beforeInput, setBeforeInput] = useState('');
   const [range, setRange] = useState({ from: '', before: '' });
   const [rangeError, setRangeError] = useState('');
   const [loadError, setLoadError] = useState('');
@@ -115,8 +113,11 @@ export const ExplorerPage: React.FC = () => {
           className="flex flex-wrap items-end gap-3 text-xs text-slate-700 dark:text-slate-300"
           onSubmit={event => {
             event.preventDefault();
-            const from = fromInput ? new Date(`${fromInput}Z`).toISOString() : '';
-            const before = beforeInput ? new Date(`${beforeInput}Z`).toISOString() : '';
+            const values = new FormData(event.currentTarget);
+            const fromValue = values.get('from');
+            const beforeValue = values.get('before');
+            const from = fromValue ? new Date(`${fromValue}Z`).toISOString() : '';
+            const before = beforeValue ? new Date(`${beforeValue}Z`).toISOString() : '';
             if (from && before && from >= before) {
               setRangeError('Choose an end time after the start time.');
               return;
@@ -129,19 +130,18 @@ export const ExplorerPage: React.FC = () => {
         >
           <label className="grid gap-1">
             From (UTC)
-            <input type="datetime-local" step="1" value={fromInput} onChange={event => setFromInput(event.target.value)}
+            <input type="datetime-local" name="from" step="1"
               className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 dark:border-slate-700 dark:bg-slate-900" />
           </label>
           <label className="grid gap-1">
             Before (UTC)
-            <input type="datetime-local" step="1" value={beforeInput} onChange={event => setBeforeInput(event.target.value)}
+            <input type="datetime-local" name="before" step="1"
               className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 dark:border-slate-700 dark:bg-slate-900" />
           </label>
           <button type="submit" className="rounded-lg bg-blue-700 px-3 py-2 font-medium text-white">Apply time range</button>
           {(range.from || range.before) && (
-            <button type="button" className="px-2 py-2 underline" onClick={() => {
-              setFromInput('');
-              setBeforeInput('');
+            <button type="button" className="px-2 py-2 underline" onClick={event => {
+              event.currentTarget.form?.reset();
               setRangeError('');
               setRawObs([]);
               setSelectedJson(null);

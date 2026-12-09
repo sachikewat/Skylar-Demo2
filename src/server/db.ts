@@ -1936,6 +1936,7 @@ export function initDatabase() {
     return;
   }
   db.transaction(() => {
+    db.exec("SET LOCAL lock_timeout = '2500ms'");
     db.exec('SELECT pg_advisory_xact_lock(735031182)');
     initializeSchemaAndSeed();
   })();

@@ -4,6 +4,7 @@ import express from 'express';
 import http from 'http';
 import path from 'path';
 import fs from 'fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { validateProductionSecrets } from './src/server/crypto.ts';
 import { db, initDatabase } from './src/server/db.ts';
 import { createApiRouter } from './src/server/routes.ts';
@@ -22,11 +23,26 @@ const IS_PROD =
   process.env.npm_lifecycle_event === 'start' ||
   (process.env.NODE_ENV !== 'development' && Boolean(process.env.K_SERVICE) && fs.existsSync(DIST_INDEX));
 
+async function initializeStorage() {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      initDatabase();
+      return;
+    } catch (error) {
+      const code = error instanceof Error && 'code' in error ? error.code : undefined;
+      // Render can briefly run the previous instance's live polling during startup.
+      if (attempt >= 4 || (code !== '40P01' && code !== '55P03')) throw error;
+      console.warn('[DB] Startup lock conflict; retrying initialization.');
+      await delay(500 * attempt);
+    }
+  }
+}
+
 async function bootstrap() {
   // Validate production secrets before initializing database or listening on sockets
   validateProductionSecrets();
 
-  initDatabase();
+  await initializeStorage();
   liveManager.startWatchdog();
   gatewayApiService.startPolling();
 

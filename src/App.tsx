@@ -3,11 +3,13 @@ import { AppProvider, useApp } from './context/AppContext.js';
 import { Layout } from './components/Layout.js';
 import { LoginPage } from './pages/LoginPage.js';
 import { OverviewPage } from './pages/OverviewPage.js';
+import {
+  InsightsHubPage,
+  GatewaysHubPage,
+  RegistryHubPage,
+  HistoryHubPage,
+} from './pages/HubPages.js';
 const LiveTrackingPage = lazy(() => import('./pages/LiveTrackingPage.js').then((m) => ({ default: m.LiveTrackingPage })));
-const InsightsHubPage = lazy(() => import('./pages/HubPages.js').then((m) => ({ default: m.InsightsHubPage })));
-const GatewaysHubPage = lazy(() => import('./pages/HubPages.js').then((m) => ({ default: m.GatewaysHubPage })));
-const RegistryHubPage = lazy(() => import('./pages/HubPages.js').then((m) => ({ default: m.RegistryHubPage })));
-const HistoryHubPage = lazy(() => import('./pages/HubPages.js').then((m) => ({ default: m.HistoryHubPage })));
 const ReportsPage = lazy(() => import('./pages/ReportsPage.js').then((m) => ({ default: m.ReportsPage })));
 const SettingsPage = lazy(() => import('./pages/SettingsPage.js').then((m) => ({ default: m.SettingsPage })));
 

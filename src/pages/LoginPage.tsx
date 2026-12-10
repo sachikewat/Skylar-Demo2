@@ -136,11 +136,10 @@ function paintWarehouse(context: CanvasRenderingContext2D, time: number) {
 }
 
 function WarehouseFilm() {
+  const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const videoRef = useRef<HTMLVideoElement>(null);
   const elapsed = useRef(0);
   const [motion, setMotion] = useState(() => !window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-  const [showVideo, setShowVideo] = useState(false);
 
   useEffect(() => {
     const query = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -151,28 +150,38 @@ function WarehouseFilm() {
 
   useEffect(() => {
     const canvas = canvasRef.current;
-    const video = videoRef.current;
+    const container = containerRef.current;
     const context = canvas?.getContext('2d', { alpha: false });
     if (!canvas || !context) return;
-    setShowVideo(false);
+
     paintWarehouse(context, elapsed.current);
     if (!motion) return;
 
-    let active = true;
-    let stream: MediaStream | undefined;
-    if (video && typeof canvas.captureStream === 'function') {
-      try {
-        stream = canvas.captureStream(24);
-        video.srcObject = stream;
-        video.muted = true;
-        void video.play().then(() => { if (active) setShowVideo(true); }).catch(() => {});
-      } catch {
-        // Keep the canvas visible when video capture is not available.
-      }
-    }
     let frame = 0;
     let lastDraw = 0;
+    let inView = true;
+    let displayed = true;
+
+    const measureDisplayed = () => {
+      const target = container ?? canvas;
+      const rect = target.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0 && getComputedStyle(target).display !== 'none';
+    };
+
+    const stop = () => {
+      if (frame) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      }
+      lastDraw = 0;
+    };
+
     const animate = (now: number) => {
+      frame = 0;
+      if (document.hidden || !inView || !displayed) {
+        lastDraw = 0;
+        return;
+      }
       if (now - lastDraw >= 1000 / 24) {
         if (lastDraw) elapsed.current += Math.min(now - lastDraw, 80);
         lastDraw = now;
@@ -180,25 +189,58 @@ function WarehouseFilm() {
       }
       frame = requestAnimationFrame(animate);
     };
-    frame = requestAnimationFrame(animate);
+
+    const syncLoop = () => {
+      displayed = measureDisplayed();
+      if (!document.hidden && inView && displayed) {
+        if (!frame) {
+          lastDraw = 0;
+          frame = requestAnimationFrame(animate);
+        }
+      } else {
+        stop();
+      }
+    };
+
+    let observer: IntersectionObserver | undefined;
+    if (typeof IntersectionObserver !== 'undefined') {
+      observer = new IntersectionObserver(
+        (entries) => {
+          const entry = entries[0];
+          inView = Boolean(
+            entry &&
+            entry.isIntersecting &&
+            entry.boundingClientRect.width > 0 &&
+            entry.boundingClientRect.height > 0
+          );
+          syncLoop();
+        },
+        { threshold: 0.01 }
+      );
+      observer.observe(container ?? canvas);
+    }
+
+    document.addEventListener('visibilitychange', syncLoop);
+    window.addEventListener('resize', syncLoop);
+    syncLoop();
+
     return () => {
-      active = false;
-      cancelAnimationFrame(frame);
-      stream?.getTracks().forEach(track => track.stop());
-      if (video) { video.pause(); video.srcObject = null; }
+      stop();
+      observer?.disconnect();
+      document.removeEventListener('visibilitychange', syncLoop);
+      window.removeEventListener('resize', syncLoop);
     };
   }, [motion]);
 
   const layer = 'absolute inset-0 h-full w-full object-cover object-center';
   return (
-    <div className="relative isolate min-h-[13rem] overflow-hidden bg-[#101010] md:absolute md:inset-0" aria-label="Warehouse illustration">
+    <div ref={containerRef} className="relative isolate min-h-[13rem] overflow-hidden bg-[#101010] md:absolute md:inset-0" aria-label="Warehouse illustration">
       <canvas ref={canvasRef} width={filmSize.width} height={filmSize.height} aria-hidden="true" className={layer} />
-      <video ref={videoRef} muted playsInline aria-hidden="true" className={layer + (showVideo ? '' : ' opacity-0')} />
       <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0c0c0c] via-[#0c0c0c]/15 to-[#0c0c0c]/5 md:bg-[linear-gradient(90deg,#0c0c0c30_0%,#0c0c0c25_49%,#0c0c0cdc_100%),linear-gradient(0deg,#0c0c0c_1%,#0c0c0c00_39%)]" />
       <div className="relative z-10 flex min-h-[13rem] flex-col justify-between gap-6 px-5 py-4 md:h-full md:w-[57%] md:px-10 md:py-9 lg:px-14">
         <div className="flex items-center justify-between gap-3">
           <span className="inline-flex items-center gap-2 rounded-full border border-white/20 bg-[#111111]/80 px-3 py-1.5 text-xs font-medium text-neutral-100"><Radio size={14} className="text-orange-300" aria-hidden="true" /> BLE Analytics</span>
-          <button type="button" onClick={() => setMotion(!motion)} aria-label={motion ? 'Pause background video' : 'Play background video'}
+          <button type="button" onClick={() => setMotion(!motion)} aria-label={motion ? 'Pause background animation' : 'Play background animation'}
             className="grid size-11 place-items-center rounded-full border border-white/30 bg-[#111111]/85 text-white hover:bg-neutral-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orange-300">
             {motion ? <Pause size={17} aria-hidden="true" /> : <Play size={17} aria-hidden="true" />}
           </button>

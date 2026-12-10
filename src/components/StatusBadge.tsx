@@ -93,10 +93,10 @@ export const StatusLabel: React.FC<{ label: string; tone?: SemanticTone }> = ({ 
   const resolved = tone || getToneForStatus(label);
   const styles: Record<SemanticTone, string> = {
     green: 'text-emerald-700',
-    amber: 'text-amber-700',
+    amber: 'text-amber-800',
     red: 'text-red-700',
     blue: 'text-[#C2410C]',
-    slate: 'text-slate-600',
+    slate: 'text-slate-700',
   };
 
   const Icon =
@@ -134,8 +134,8 @@ export function toConfidenceCategory(score: number | null | undefined, explicit?
 /**
  * Accessible Confidence display:
  * - Always presents qualitative category ("High", "Medium", or "Needs Check")
- * - Visually distinct from Severity without relying on color (uses Shield/Gauge/Help icons + "Conf:" label & dotted underline)
- * - Numeric percentage & evidence-backed uncertainty explanation available on both pointer hover/click and keyboard focus/Enter/Space
+ * - Visually distinct from Severity without relying on color (uses Shield/Gauge/Help icons + dotted underline)
+ * - Opens on focus or activation (click/Enter/Space), closes on Escape or blur, and never bubbles activation to parent rows
  */
 export const ConfidenceBadge: React.FC<{
   category?: string | null;
@@ -144,6 +144,7 @@ export const ConfidenceBadge: React.FC<{
   compact?: boolean;
 }> = ({ category, score, uncertaintyReason, compact = false }) => {
   const [open, setOpen] = useState(false);
+  const pointerDownRef = React.useRef(false);
   const panelId = useId();
   const resolved = toConfidenceCategory(score, category);
   const numericPct =
@@ -155,7 +156,7 @@ export const ConfidenceBadge: React.FC<{
   const styleMap: Record<ConfidenceCategory, { text: string; bg: string; Icon: React.FC<{ className?: string }> }> = {
     High: {
       text: 'text-emerald-800',
-      bg: 'bg-emerald-50/80 border-emerald-300',
+      bg: 'bg-emerald-50 border-emerald-300',
       Icon: ShieldCheck,
     },
     Medium: {
@@ -174,31 +175,52 @@ export const ConfidenceBadge: React.FC<{
 
   return (
     <span
+      data-row-isolate="true"
       className="relative inline-flex items-center"
       onMouseEnter={() => setOpen(true)}
       onMouseLeave={() => setOpen(false)}
+      onClick={(e) => e.stopPropagation()}
     >
       <button
         type="button"
         aria-expanded={open}
+        aria-controls={open ? panelId : undefined}
         aria-describedby={open ? panelId : undefined}
-        onFocus={() => setOpen(true)}
-        onBlur={() => setOpen(false)}
+        aria-label={`Confidence: ${resolved}${numericPct ? ` (${numericPct})` : ''}. ${open ? 'Hide' : 'Show'} confidence details`}
+        onPointerDown={(e) => {
+          e.stopPropagation();
+          pointerDownRef.current = true;
+        }}
+        onFocus={() => {
+          if (pointerDownRef.current) {
+            pointerDownRef.current = false;
+            return;
+          }
+          setOpen(true);
+        }}
+        onBlur={() => {
+          pointerDownRef.current = false;
+          setOpen(false);
+        }}
         onClick={(e) => {
           e.stopPropagation();
           setOpen((v) => !v);
         }}
         onKeyDown={(e) => {
           if (e.key === 'Escape') {
+            e.preventDefault();
             e.stopPropagation();
             setOpen(false);
+          } else if (e.key === 'Enter' || e.key === ' ') {
+            // Isolate native button activation from any ancestor container
+            e.stopPropagation();
           }
         }}
-        className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-medium whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C] ${bg} ${text}`}
+        className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-medium whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C] ${bg} ${text}`}
       >
         <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
         <span>
-          {!compact && <span className="font-normal opacity-80 mr-1">Confidence:</span>}
+          {!compact && <span className="font-normal opacity-90 mr-1">Confidence:</span>}
           <span className="underline decoration-dotted underline-offset-2">{resolved}</span>
         </span>
       </button>
@@ -207,7 +229,8 @@ export const ConfidenceBadge: React.FC<{
         <span
           id={panelId}
           role="tooltip"
-          className="absolute left-0 top-full mt-1.5 z-40 w-64 rounded-lg border border-slate-200 bg-slate-900 text-white p-2.5 text-[11px] leading-relaxed shadow-lg text-left whitespace-normal"
+          onClick={(e) => e.stopPropagation()}
+          className="confidence-tooltip absolute left-0 top-full mt-1.5 z-40 w-64 rounded-lg border border-slate-700 bg-slate-900 text-white p-2.5 text-[11px] leading-relaxed shadow-lg text-left whitespace-normal"
         >
           <span className="block font-semibold text-white">
             Confidence: {resolved}
@@ -226,7 +249,7 @@ export const ConfidenceBadge: React.FC<{
 
 /**
  * Accessible Severity display:
- * - Distinct from Confidence without relying on color (uses left accent border, bold uppercase severity tag, and distinct alert icons)
+ * - Distinct from Confidence without relying on color (uses left accent border, bold severity tag, and distinct alert icons)
  */
 export const SeverityBadge: React.FC<{ severity: string; compact?: boolean }> = ({ severity, compact = false }) => {
   const s = (severity || 'Medium').toLowerCase();
@@ -237,8 +260,8 @@ export const SeverityBadge: React.FC<{ severity: string; compact?: boolean }> = 
   const cls = isHigh
     ? 'border-l-4 border-l-red-600 border border-red-200 bg-red-50 text-red-800'
     : isLow
-    ? 'border-l-4 border-l-slate-500 border border-slate-200 bg-slate-50 text-slate-700'
-    : 'border-l-4 border-l-amber-600 border border-amber-200 bg-amber-50 text-amber-900';
+    ? 'border-l-4 border-l-slate-500 border border-slate-300 bg-slate-50 text-slate-800'
+    : 'border-l-4 border-l-amber-600 border border-amber-300 bg-amber-50 text-amber-900';
 
   const Icon = isHigh ? AlertOctagon : isLow ? Info : AlertTriangle;
 
@@ -270,15 +293,15 @@ export const AnalyticsProvenanceBar: React.FC<{
 
   return (
     <div
-      className={`flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-600 bg-slate-50 border border-slate-200/80 rounded-lg px-2.5 py-1.5 ${className}`}
+      className={`flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 ${className}`}
     >
-      <span className="inline-flex items-center gap-1 font-medium text-slate-700">
-        <Database className="w-3 h-3 text-slate-500 shrink-0" aria-hidden="true" />
+      <span className="inline-flex items-center gap-1 font-medium text-slate-800">
+        <Database className="w-3.5 h-3.5 text-slate-600 shrink-0" aria-hidden="true" />
         {label ? `${label}: ` : ''}
         {sourceText}
       </span>
-      <span className="font-mono tabular-nums">n={meta.sampleSize}</span>
-      <span className="text-slate-500">{windowText}</span>
+      <span className="font-mono tabular-nums text-slate-700">n={meta.sampleSize}</span>
+      <span className="text-slate-600">{windowText}</span>
       {!meta.available && meta.unavailableReason && (
         <span className="text-amber-800 font-medium">· Unavailable: {meta.unavailableReason}</span>
       )}
@@ -313,7 +336,7 @@ export const PageErrorBanner: React.FC<{
           type="button"
           disabled={retrying}
           onClick={onRetry}
-          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#EA580C] hover:bg-[#C2410C] disabled:opacity-60 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#C2410C] hover:bg-[#9A3412] disabled:opacity-60 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${retrying ? 'animate-spin' : ''}`} aria-hidden="true" />
           {retrying ? 'Retrying…' : 'Retry'}
@@ -337,7 +360,7 @@ export const PageErrorBanner: React.FC<{
         type="button"
         disabled={retrying}
         onClick={onRetry}
-        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-amber-300 text-amber-900 font-semibold hover:bg-amber-100 disabled:opacity-60 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-amber-300 text-amber-900 font-semibold hover:bg-amber-100 disabled:opacity-60 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
       >
         <RefreshCw className={`w-3 h-3 ${retrying ? 'animate-spin' : ''}`} aria-hidden="true" />
         {retrying ? 'Retrying…' : 'Retry'}

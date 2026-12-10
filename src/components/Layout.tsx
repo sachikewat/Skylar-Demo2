@@ -18,6 +18,12 @@ import {
   Menu,
   Search,
   X,
+  Sun,
+  Moon,
+  CheckCircle2,
+  XCircle,
+  FlaskConical,
+  Clock,
 } from 'lucide-react';
 import { useApp, type NavPageId } from '../context/AppContext.js';
 import { formatLocalTime } from '../lib/api.js';
@@ -85,6 +91,8 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     reconnectWs,
     openAlertsCount,
     systemStatus,
+    appearance,
+    toggleAppearance,
   } = useApp();
 
   const [collapsed, setCollapsed] = useState(false);
@@ -144,22 +152,23 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
   const badgeStyle =
     badgeStatus === 'LIVE'
       ? {
-          wrap: 'bg-emerald-50 border-emerald-200 text-emerald-700',
-          dot: 'bg-emerald-600',
+          wrap: 'bg-emerald-50 border-emerald-300 text-emerald-800',
+          Icon: CheckCircle2,
         }
       : badgeStatus === 'DEGRADED'
       ? {
-          wrap: 'bg-amber-50 border-amber-200 text-amber-800',
-          dot: 'bg-amber-600',
+          wrap: 'bg-amber-50 border-amber-300 text-amber-900',
+          Icon: AlertTriangle,
         }
       : badgeStatus === 'SIMULATED'
       ? {
-          wrap: 'bg-[#FFF1E6] border-[#FED7AA] text-[#EA580C]',
-          dot: 'bg-[#EA580C]',
+          wrap: 'bg-[#FFF1E6] border-[#FED7AA] text-[#9A3412]',
+          Icon: FlaskConical,
         }
       : badgeStatus === 'OFFLINE'
-      ? { wrap: 'bg-red-50 border-red-200 text-red-700', dot: 'bg-red-600' }
-      : { wrap: 'bg-slate-50 border-slate-200 text-slate-700', dot: 'bg-slate-500' };
+      ? { wrap: 'bg-red-50 border-red-300 text-red-800', Icon: XCircle }
+      : { wrap: 'bg-slate-50 border-slate-300 text-slate-700', Icon: Clock };
+  const BadgeIcon = badgeStyle.Icon;
 
   const lastDataLabel = activeSystemStatus?.last_data_utc
     ? `Last data: ${formatLocalTime(activeSystemStatus.last_data_utc)}`
@@ -242,7 +251,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             return (
               <React.Fragment key={item.id}>
                 {!isCompact && item.section && (
-                  <div className="px-3 pt-3 pb-1 text-[11px] font-semibold tracking-wide text-slate-500">
+                  <div className="px-3 pt-3 pb-1 text-[11px] font-semibold tracking-wide text-slate-600">
                     {item.section}
                   </div>
                 )}
@@ -252,14 +261,14 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                   aria-current={isActive ? 'page' : undefined}
                   aria-label={isCompact ? item.label : undefined}
                   title={isCompact ? item.label : undefined}
-                  className={`w-full flex items-center justify-between gap-2.5 px-3.5 py-2 rounded-lg text-sm transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C] ${
+                  className={`w-full flex items-center justify-between gap-2.5 px-3.5 py-2 rounded-lg text-sm transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C] ${
                     isActive
-                      ? 'bg-[#FFF1E6] text-[#EA580C] font-semibold ring-1 ring-inset ring-[#FED7AA]'
-                      : 'text-slate-600 font-medium hover:text-slate-900 hover:bg-[#F4F6FA]'
+                      ? 'bg-[#FFF1E6] text-[#9A3412] font-semibold ring-1 ring-inset ring-[#FED7AA]'
+                      : 'text-slate-700 font-medium hover:text-slate-900 hover:bg-[#F4F6FA]'
                   }`}
                 >
                   <span className="flex items-center gap-3 min-w-0">
-                    <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-[#EA580C]' : 'text-slate-500'}`} />
+                    <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-[#C2410C]' : 'text-slate-600'}`} />
                     {!isCompact && <span className="truncate">{item.label}</span>}
                   </span>
                 </button>
@@ -270,13 +279,13 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
       </div>
 
       <div className="border-t border-[var(--line-soft)] p-3">
-        {!isCompact && user && <p className="mb-1 px-3 pt-1.5 text-xs font-medium text-slate-500">{user.role_name}</p>}
+        {!isCompact && user && <p className="mb-1 px-3 pt-1.5 text-xs font-medium text-slate-600">{user.role_name}</p>}
         <button
           type="button"
           onClick={logout}
           aria-label="Sign out"
           title="Sign out"
-          className="w-full flex items-center justify-center sm:justify-start gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-medium text-slate-600 hover:text-slate-900 hover:bg-[#F4F6FA] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+          className="w-full flex items-center justify-center sm:justify-start gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-medium text-slate-700 hover:text-slate-900 hover:bg-[#F4F6FA] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
         >
           <LogOut className="w-4 h-4 shrink-0" />
           {!isCompact && <span>Sign out</span>}
@@ -291,8 +300,9 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
       {/* Persistent Watermark when SIMULATED / DEMO mode is active */}
       {(dataMode === 'DEMO' || badgeStatus === 'SIMULATED') && (
         <>
-          <div className="bg-amber-300 border-b border-amber-400 text-slate-950 px-4 py-1.5 text-xs font-bold tracking-wide flex flex-wrap items-center justify-between gap-2 z-40">
+          <div className="demo-banner bg-amber-300 border-b border-amber-400 text-slate-950 px-4 py-1.5 text-xs font-bold tracking-wide flex flex-wrap items-center justify-between gap-2 z-40">
             <div className="flex items-center gap-2 min-w-0">
+              <FlaskConical className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span className="truncate sm:whitespace-normal">
                 SIMULATED DATA — Demo simulator active. Metrics and alerts shown here do not reflect live hardware.
               </span>
@@ -300,7 +310,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             <button
               type="button"
               onClick={() => requestModeSwitch('LIVE')}
-              className="px-2.5 py-1 rounded-lg bg-white text-slate-900 border border-amber-500/40 text-[11px] font-semibold hover:bg-amber-50 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900"
+              className="demo-banner-btn px-2.5 py-1 rounded-lg bg-white text-slate-900 border border-amber-600/40 text-[11px] font-semibold hover:bg-amber-50 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-950"
             >
               Switch to LIVE Mode
             </button>
@@ -358,7 +368,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
               </button>
               <div ref={searchRef} className="relative flex-1 sm:flex-initial w-full max-w-[280px] sm:w-64 md:w-72">
                 <Search
-                  className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute left-3 top-1/2 -translate-y-1/2"
+                  className="w-3.5 h-3.5 text-slate-600 pointer-events-none absolute left-3 top-1/2 -translate-y-1/2"
                   aria-hidden="true"
                 />
                 <input
@@ -380,7 +390,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                   }}
                   placeholder="Search pages, gateways, assets..."
                   aria-label="Search workspace"
-                  className="w-full pl-8 pr-7 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 bg-[#F4F6FA] border border-[#E1E6EF] rounded-xl focus:bg-white focus:border-[#EA580C] focus:outline-none focus:ring-2 focus:ring-[#EA580C]/20 transition-colors"
+                  className="w-full pl-8 pr-7 py-1.5 text-xs text-slate-900 placeholder:text-slate-600 bg-[#F4F6FA] border border-[#E1E6EF] rounded-xl focus:bg-white focus:border-[#C2410C] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C] transition-colors"
                 />
                 {searchQuery && (
                   <button
@@ -390,9 +400,9 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                       setSearchOpen(true);
                     }}
                     aria-label="Clear search"
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 p-0.5 rounded"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-600 hover:text-slate-900 p-0.5 rounded focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#C2410C]"
                   >
-                    <X className="w-3 h-3" />
+                    <X className="w-3 h-3" aria-hidden="true" />
                   </button>
                 )}
 
@@ -403,7 +413,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                     className="absolute left-0 right-0 mt-1.5 rounded-xl border border-[#E1E6EF] bg-white shadow-lg py-1.5 z-50 max-h-72 overflow-y-auto"
                   >
                     {filteredPages.length === 0 ? (
-                      <div className="px-3 py-2 text-xs text-slate-500">No matching views found.</div>
+                      <div className="px-3 py-2 text-xs text-slate-600">No matching views found.</div>
                     ) : (
                       filteredPages.map((item) => (
                         <button
@@ -416,14 +426,14 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                             setSearchQuery('');
                             setSearchOpen(false);
                           }}
-                          className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors ${
+                          className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#C2410C] ${
                             activePage === item.id
-                              ? 'bg-[#FFF1E6] text-[#EA580C] font-semibold'
-                              : 'text-slate-700 hover:bg-[#F4F6FA] hover:text-slate-900'
+                              ? 'bg-[#FFF1E6] text-[#9A3412] font-semibold'
+                              : 'text-slate-800 hover:bg-[#F4F6FA] hover:text-slate-950'
                           }`}
                         >
                           <span className="truncate">{item.label}</span>
-                          <span className="text-[11px] text-slate-400 shrink-0">{item.section}</span>
+                          <span className="text-[11px] text-slate-600 shrink-0">{item.section}</span>
                         </button>
                       ))
                     )}
@@ -433,14 +443,15 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             </div>
 
             <div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2 min-w-0">
-              {/* Unified Device Status Indicator */}
+              {/* Unified Device Status Indicator (icon + explicit text, never color-only) */}
               <button
                 type="button"
                 onClick={() => setActivePage('gateways')}
                 title={`${activeSystemStatus?.reason || 'Checking telemetry status'} · ${lastDataLabel}`}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-xl border whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C] ${badgeStyle.wrap}`}
+                aria-label={`System telemetry status: ${badgeStatus}. ${activeSystemStatus?.reason || ''}`}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-xl border whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C] ${badgeStyle.wrap}`}
               >
-                <span className={`w-2 h-2 rounded-full shrink-0 ${badgeStyle.dot}`} aria-hidden="true" />
+                <BadgeIcon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 <span>{badgeStatus}</span>
               </button>
 
@@ -450,17 +461,34 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                   aria-label="Telemetry data mode"
                   value={dataMode}
                   onChange={(e) => requestModeSwitch(e.target.value === 'DEMO' ? 'DEMO' : 'LIVE')}
-                  className={`appearance-none pl-3 pr-7 py-1.5 text-xs font-semibold rounded-xl border transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C] ${
+                  className={`appearance-none pl-3 pr-7 py-1.5 text-xs font-semibold rounded-xl border transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C] ${
                     dataMode === 'DEMO'
-                      ? 'bg-[#FFF1E6] text-[#EA580C] border-[#FED7AA]'
-                      : 'bg-white border-[#E1E6EF] text-slate-700 hover:bg-[#F6F7FB]'
+                      ? 'bg-[#FFF1E6] text-[#9A3412] border-[#FED7AA]'
+                      : 'bg-white border-[#E1E6EF] text-slate-800 hover:bg-[#F6F7FB]'
                   }`}
                 >
                   <option value="LIVE">Live mode</option>
                   <option value="DEMO">Demo mode</option>
                 </select>
-                <ChevronDown className="w-3.5 h-3.5 text-slate-500 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" aria-hidden="true" />
+                <ChevronDown className="w-3.5 h-3.5 text-slate-600 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" aria-hidden="true" />
               </div>
+
+              {/* Opt-in Persistent Light / Dark Appearance Toggle */}
+              <button
+                type="button"
+                onClick={toggleAppearance}
+                aria-pressed={appearance === 'dark'}
+                aria-label={appearance === 'dark' ? 'Switch to light appearance' : 'Switch to dark appearance'}
+                title={appearance === 'dark' ? 'Switch to light appearance' : 'Switch to dark appearance'}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-xl border border-[#E1E6EF] bg-white hover:bg-[#F6F7FB] text-slate-800 transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+              >
+                {appearance === 'dark' ? (
+                  <Sun className="w-3.5 h-3.5 shrink-0 text-amber-600" aria-hidden="true" />
+                ) : (
+                  <Moon className="w-3.5 h-3.5 shrink-0 text-slate-700" aria-hidden="true" />
+                )}
+                <span className="hidden lg:inline">{appearance === 'dark' ? 'Light' : 'Dark'}</span>
+              </button>
 
               {!wsConnected && (
                 <button
@@ -468,9 +496,9 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                   onClick={reconnectWs}
                   aria-label="Reconnect live update stream"
                   title="Live update stream disconnected — click to reconnect"
-                  className="inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1.5 rounded-xl border bg-red-50 border-red-200 text-red-700 hover:bg-red-100 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+                  className="inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1.5 rounded-xl border bg-red-50 border-red-300 text-red-800 hover:bg-red-100 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
                 >
-                  <WifiOff className="w-3.5 h-3.5" />
+                  <WifiOff className="w-3.5 h-3.5" aria-hidden="true" />
                   <span className="hidden sm:inline">Reconnect</span>
                 </button>
               )}
@@ -481,11 +509,11 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                 onClick={() => setActivePage('notifications')}
                 aria-label={`View active alerts (${openAlertsCount} open)`}
                 title="View active alerts"
-                className="relative inline-flex items-center justify-center w-9 h-9 rounded-xl border border-[#E1E6EF] bg-white hover:bg-[#F6F7FB] text-slate-700 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+                className="relative inline-flex items-center justify-center w-9 h-9 rounded-xl border border-[#E1E6EF] bg-white hover:bg-[#F6F7FB] text-slate-800 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
               >
-                <Bell className="w-4 h-4" />
+                <Bell className="w-4 h-4" aria-hidden="true" />
                 {openAlertsCount > 0 && (
-                  <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-mono font-bold flex items-center justify-center">
+                  <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-red-700 text-white text-[10px] font-mono font-bold flex items-center justify-center">
                     {openAlertsCount}
                   </span>
                 )}
@@ -500,7 +528,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                   onClick={() => setAccountMenuOpen((o) => !o)}
                   aria-label={`Account menu for ${user?.full_name || 'Operator'}`}
                   title={user ? `${user.full_name} (${user.role_name})` : 'Account'}
-                  className="w-9 h-9 rounded-full bg-[#FFF1E6] text-[#EA580C] text-xs font-bold flex items-center justify-center ring-1 ring-[#FED7AA] hover:ring-[#EA580C] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C] transition-all shrink-0"
+                  className="w-9 h-9 rounded-full bg-[#FFF1E6] text-[#9A3412] text-xs font-bold flex items-center justify-center ring-1 ring-[#FED7AA] hover:ring-[#C2410C] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C] transition-all shrink-0"
                 >
                   {initials}
                 </button>
@@ -512,7 +540,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                   >
                     <div className="px-3 py-2 border-b border-[#F1F4F9]">
                       <div className="font-semibold text-slate-900 truncate">{user.full_name}</div>
-                      <div className="text-slate-500 truncate">{user.role_name} · @{user.username}</div>
+                      <div className="text-slate-600 truncate">{user.role_name} · @{user.username}</div>
                     </div>
                     <button
                       type="button"
@@ -521,7 +549,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                         setAccountMenuOpen(false);
                         setShowAccountModal(true);
                       }}
-                      className="w-full text-left px-3 py-2 text-slate-700 hover:bg-[#F4F6FA] hover:text-slate-900"
+                      className="w-full text-left px-3 py-2 text-slate-800 hover:bg-[#F4F6FA] hover:text-slate-950 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#C2410C]"
                     >
                       Session details
                     </button>
@@ -532,7 +560,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                         setAccountMenuOpen(false);
                         navigateTo('settings');
                       }}
-                      className="w-full text-left px-3 py-2 text-slate-700 hover:bg-[#F4F6FA] hover:text-slate-900"
+                      className="w-full text-left px-3 py-2 text-slate-800 hover:bg-[#F4F6FA] hover:text-slate-950 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#C2410C]"
                     >
                       Settings
                     </button>
@@ -544,7 +572,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                         setAccountMenuOpen(false);
                         logout();
                       }}
-                      className="w-full text-left px-3 py-2 text-red-600 hover:bg-red-50 font-medium"
+                      className="w-full text-left px-3 py-2 text-red-700 hover:bg-red-50 font-medium focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#C2410C]"
                     >
                       Sign out
                     </button>

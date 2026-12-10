@@ -87,6 +87,9 @@ interface AppContextValue {
   notify: (type: ToastItem['type'], message: string, options?: ToastOptions) => void;
   soundEnabled: boolean;
   toggleSound: () => void;
+  appearance: 'light' | 'dark';
+  setAppearance: (mode: 'light' | 'dark') => void;
+  toggleAppearance: () => void;
   confirmAction: (opts: Omit<ConfirmDialogState, 'open'>) => void;
   openAlertsCount: number;
   setOpenAlertsCount: (n: number) => void;
@@ -112,6 +115,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [systemStatus, setSystemStatus] = useState<SystemStatusSummary | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [soundEnabled, setSoundEnabledState] = useState<boolean>(() => getSoundEnabled());
+  const [appearance, setAppearanceState] = useState<'light' | 'dark'>(() => {
+    try {
+      return localStorage.getItem('ble_appearance') === 'dark' ? 'dark' : 'light';
+    } catch {
+      return 'light';
+    }
+  });
   const [openAlertsCount, setOpenAlertsCount] = useState(0);
   const [confirmState, setConfirmState] = useState<ConfirmDialogState>({
     open: false,
@@ -132,12 +142,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   useEffect(() => {
     installAudioUnlockListeners();
-    document.documentElement.classList.remove('dark');
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', appearance === 'dark');
     try {
-      localStorage.removeItem('ble_theme');
+      localStorage.setItem('ble_appearance', appearance);
     } catch {
       // ignore storage errors
     }
+  }, [appearance]);
+
+  const setAppearance = useCallback((mode: 'light' | 'dark') => {
+    setAppearanceState(mode);
+  }, []);
+
+  const toggleAppearance = useCallback(() => {
+    setAppearanceState((prev) => (prev === 'dark' ? 'light' : 'dark'));
   }, []);
 
   const notify = useCallback((type: ToastItem['type'], message: string, options?: ToastOptions) => {
@@ -631,6 +652,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         notify,
         soundEnabled,
         toggleSound,
+        appearance,
+        setAppearance,
+        toggleAppearance,
         confirmAction,
         openAlertsCount,
         setOpenAlertsCount,
@@ -689,17 +713,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   <span className="text-xs font-semibold text-slate-900 truncate">
                     {t.title || (isHigh ? 'Alert' : isWarn ? 'Warning' : isSuccess ? 'Confirmed' : 'Notification')}
                   </span>
-                  <span className="text-[10px] text-slate-400 whitespace-nowrap shrink-0 tabular-nums">
+                  <span className="text-[10px] text-slate-600 whitespace-nowrap shrink-0 tabular-nums">
                     {t.timestamp}
                   </span>
                 </div>
-                <p className="text-xs text-slate-600 leading-relaxed line-clamp-3">{t.message}</p>
+                <p className="text-xs text-slate-700 leading-relaxed line-clamp-3">{t.message}</p>
                 {(t.actionLabel || t.severity) && (
                   <div className="pt-1 flex items-center justify-between gap-2">
                     {t.severity ? (
                       <span
                         className={`text-[11px] font-semibold ${
-                          isHigh ? 'text-red-700' : isWarn ? 'text-amber-700' : 'text-[#C2410C]'
+                          isHigh ? 'text-red-700' : isWarn ? 'text-amber-800' : 'text-[#C2410C]'
                         }`}
                       >
                         {t.severity} severity
@@ -714,7 +738,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                           t.onAction?.();
                           setToasts((prev) => prev.filter((x) => x.id !== t.id));
                         }}
-                        className="text-xs font-semibold text-[#C2410C] hover:text-[#9A3412] focus-visible:outline-none focus-visible:underline"
+                        className="text-xs font-semibold text-[#C2410C] hover:text-[#9A3412] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C] rounded"
                       >
                         {t.actionLabel} →
                       </button>
@@ -727,9 +751,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 type="button"
                 onClick={() => setToasts((prev) => prev.filter((x) => x.id !== t.id))}
                 aria-label="Dismiss notification"
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-[#F4F6FA] shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C2410C]"
+                className="p-1 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-[#F4F6FA] shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
               >
-                <X className="w-3.5 h-3.5" />
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
             </div>
           );

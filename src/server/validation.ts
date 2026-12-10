@@ -12,10 +12,11 @@ import {
 } from './markov.ts';
 import { getSystemStatusSummary } from './statusService.ts';
 import { countCompletedCycles } from './forecastHistory.ts';
-import type { DataMode } from '../types/index.ts';
+import type { DataMode, McNemarComparison } from '../types/index.ts';
 
 export const MIN_EVAL_SAMPLES = 5;
 export const MIN_CALIBRATION_SAMPLES = 10;
+export const MIN_MCNEMAR_DISCORDANT_PAIRS = 10;
 
 export type SplitStrategy = 'day' | 'site' | 'location';
 
@@ -23,6 +24,7 @@ export interface GroundTruthObservationInput {
   asset_id: string;
   true_zone_name: string;
   previous_zone_name?: string | null;
+  from_zone_name?: string | null;
   observed_at_utc?: string;
   site_name?: string;
   is_anomaly: boolean;
@@ -103,6 +105,169 @@ export function wilsonConfidenceInterval(successes: number, total: number, z = 1
   return {
     low: Number(Math.max(0, center - margin).toFixed(4)),
     high: Number(Math.min(1, center + margin).toFixed(4)),
+  };
+}
+
+function logFactorial(n: number): number {
+  let sum = 0;
+  for (let i = 2; i <= n; i += 1) {
+    sum += Math.log(i);
+  }
+  return sum;
+}
+
+/**
+ * Exact two-sided binomial p-value for paired McNemar discordant counts (b, c).
+ * Evaluates P(X <= min(b, c) or X >= max(b, c)) under Binomial(n = b + c, p = 0.5).
+ */
+export function exactMcNemarTwoSidedPValue(modelOnlyCorrect: number, baselineOnlyCorrect: number): number | null {
+  const b = Math.max(0, Math.floor(modelOnlyCorrect));
+  const c = Math.max(0, Math.floor(baselineOnlyCorrect));
+  const n = b + c;
+  if (n <= 0) return null;
+  const k = Math.min(b, c);
+  const logFactN = logFactorial(n);
+  const logHalfPowN = n * Math.log(0.5);
+
+  let tailProb = 0;
+  let logFactI = 0;
+  let logFactNMinusI = logFactN;
+  for (let i = 0; i <= k; i += 1) {
+    if (i > 0) {
+      logFactI += Math.log(i);
+      logFactNMinusI -= Math.log(n - i + 1);
+    }
+    const logBinomProb = logFactN - logFactI - logFactNMinusI + logHalfPowN;
+    tailProb += Math.exp(logBinomProb);
+  }
+
+  return Number(Math.min(1, 2 * tailProb).toFixed(6));
+}
+
+/**
+ * Exact paired McNemar comparison between Route Anomaly Detection and Workflow Rules
+ * on the exact same held-out observations. Never infers significance from simulated
+ * or underpowered (< MIN_MCNEMAR_DISCORDANT_PAIRS) discordant samples.
+ */
+export function computeMcNemarComparison(
+  modelPairs: Array<{ predicted: boolean; actual: boolean }>,
+  baselinePairs: Array<{ predicted: boolean; actual: boolean }>,
+  datasetSource: DatasetSource
+): McNemarComparison {
+  const totalPaired = Math.min(modelPairs.length, baselinePairs.length);
+  if (totalPaired === 0) {
+    return {
+      total_paired: 0,
+      both_correct: 0,
+      model_only_correct: 0,
+      baseline_only_correct: 0,
+      both_wrong: 0,
+      discordant_pairs: 0,
+      exact_two_sided_p_value: null,
+      min_discordant_pairs: MIN_MCNEMAR_DISCORDANT_PAIRS,
+      dataset_source: datasetSource,
+      direction: 'no_data',
+      status: 'insufficient_data',
+      statistically_significant: false,
+      note: `No paired held-out ${datasetSource} observations are available yet.`,
+    };
+  }
+
+  let bothCorrect = 0;
+  let modelOnlyCorrect = 0;
+  let baselineOnlyCorrect = 0;
+  let bothWrong = 0;
+
+  for (let i = 0; i < totalPaired; i += 1) {
+    const modelCorrect = modelPairs[i].predicted === modelPairs[i].actual;
+    const baselineCorrect = baselinePairs[i].predicted === baselinePairs[i].actual;
+    if (modelCorrect && baselineCorrect) bothCorrect += 1;
+    else if (modelCorrect && !baselineCorrect) modelOnlyCorrect += 1;
+    else if (!modelCorrect && baselineCorrect) baselineOnlyCorrect += 1;
+    else bothWrong += 1;
+  }
+
+  const discordant = modelOnlyCorrect + baselineOnlyCorrect;
+  const pValue = exactMcNemarTwoSidedPValue(modelOnlyCorrect, baselineOnlyCorrect);
+
+  if (discordant === 0) {
+    return {
+      total_paired: totalPaired,
+      both_correct: bothCorrect,
+      model_only_correct: 0,
+      baseline_only_correct: 0,
+      both_wrong: bothWrong,
+      discordant_pairs: 0,
+      exact_two_sided_p_value: null,
+      min_discordant_pairs: MIN_MCNEMAR_DISCORDANT_PAIRS,
+      dataset_source: datasetSource,
+      direction: 'no_discordant',
+      status: 'no_discordant_pairs',
+      statistically_significant: false,
+      note: `Both detectors agreed on all ${totalPaired} held-out observations (0 discordant pairs); no difference can be inferred.`,
+    };
+  }
+
+  const direction: McNemarComparison['direction'] =
+    modelOnlyCorrect > baselineOnlyCorrect
+      ? 'model_higher'
+      : baselineOnlyCorrect > modelOnlyCorrect
+      ? 'baseline_higher'
+      : 'tied';
+
+  if (datasetSource === 'SIMULATED') {
+    return {
+      total_paired: totalPaired,
+      both_correct: bothCorrect,
+      model_only_correct: modelOnlyCorrect,
+      baseline_only_correct: baselineOnlyCorrect,
+      both_wrong: bothWrong,
+      discordant_pairs: discordant,
+      exact_two_sided_p_value: pValue,
+      min_discordant_pairs: MIN_MCNEMAR_DISCORDANT_PAIRS,
+      dataset_source: datasetSource,
+      direction,
+      status: 'simulated_only',
+      statistically_significant: false,
+      note: `Simulated diagnostic only (${discordant} discordant pair(s), exact two-sided p=${pValue?.toFixed(4)}). Excluded from real-world significance claims.`,
+    };
+  }
+
+  if (discordant < MIN_MCNEMAR_DISCORDANT_PAIRS) {
+    return {
+      total_paired: totalPaired,
+      both_correct: bothCorrect,
+      model_only_correct: modelOnlyCorrect,
+      baseline_only_correct: baselineOnlyCorrect,
+      both_wrong: bothWrong,
+      discordant_pairs: discordant,
+      exact_two_sided_p_value: pValue,
+      min_discordant_pairs: MIN_MCNEMAR_DISCORDANT_PAIRS,
+      dataset_source: datasetSource,
+      direction,
+      status: 'underpowered',
+      statistically_significant: false,
+      note: `Only ${discordant} discordant pair(s) (minimum ${MIN_MCNEMAR_DISCORDANT_PAIRS} required). Exact two-sided p=${pValue?.toFixed(4)}; do not infer significance from tiny samples.`,
+    };
+  }
+
+  const significant = pValue !== null && pValue < 0.05;
+  return {
+    total_paired: totalPaired,
+    both_correct: bothCorrect,
+    model_only_correct: modelOnlyCorrect,
+    baseline_only_correct: baselineOnlyCorrect,
+    both_wrong: bothWrong,
+    discordant_pairs: discordant,
+    exact_two_sided_p_value: pValue,
+    min_discordant_pairs: MIN_MCNEMAR_DISCORDANT_PAIRS,
+    dataset_source: datasetSource,
+    direction,
+    status: 'evaluated',
+    statistically_significant: significant,
+    note: significant
+      ? `Exact two-sided McNemar p=${pValue?.toFixed(4)} across ${discordant} discordant REAL pairs (${modelOnlyCorrect} Route Anomaly Detection only vs ${baselineOnlyCorrect} Workflow Rules only). Multi-shift physical validation still required for production sign-off.`
+      : `No statistically significant difference at alpha=0.05 (exact two-sided p=${pValue?.toFixed(4)} across ${discordant} discordant REAL pairs).`,
   };
 }
 
@@ -205,7 +370,7 @@ export function createGroundTruthSession(params: {
         obs.asset_id,
         zId,
         obs.true_zone_name,
-        obs.previous_zone_name ?? null,
+        obs.previous_zone_name ?? obs.from_zone_name ?? null,
         obsTs,
         obs.site_name || params.siteName || 'Main Warehouse',
         dayKey,
@@ -397,6 +562,7 @@ export function runModelEvaluation(params: {
     );
     const note = `No ${source} ground-truth observations recorded yet.`;
     const res = insRun.run(MARKOV_MODEL_NAME, MARKOV_MODEL_VERSION, params.dataMode, source, splitBy, note, now, now);
+    const emptyMcNemar = computeMcNemarComparison([], [], source);
     return {
       id: Number(res.lastInsertRowid),
       model_name: MARKOV_MODEL_NAME,
@@ -418,7 +584,8 @@ export function runModelEvaluation(params: {
       baseline_precision: null,
       baseline_recall: null,
       baseline_f1: null,
-      ci: {},
+      ci: { mcnemar: emptyMcNemar },
+      mcnemar: emptyMcNemar,
       markov_metrics: null,
       baseline_metrics: null,
       reliability_bins: [],
@@ -500,6 +667,9 @@ export function runModelEvaluation(params: {
   const metricsSufficient = evalRows.length >= MIN_EVAL_SAMPLES;
   const markovMetrics = metricsSufficient ? computeClassifierStats(markovPairs, shifts) : null;
   const baselineMetrics = metricsSufficient ? computeClassifierStats(rulesPairs, shifts) : null;
+  const mcnemar = metricsSufficient
+    ? computeMcNemarComparison(markovPairs, rulesPairs, source)
+    : computeMcNemarComparison([], [], source);
   const reliability = computeReliabilityAndEce(calibrationSamples);
   const riskCoverage = metricsSufficient ? computeRiskCoverageCurve(calibrationSamples) : [];
 
@@ -516,8 +686,9 @@ export function runModelEvaluation(params: {
         recall: markovMetrics.ci_95.recall,
         shifts: Number(shifts.toFixed(2)),
         group_count: split.groupCount,
+        mcnemar,
       }
-    : {};
+    : { mcnemar };
 
   const runRes = db
     .prepare(
@@ -592,6 +763,7 @@ export function runModelEvaluation(params: {
     baseline_recall: baselineMetrics?.recall ?? null,
     baseline_f1: baselineMetrics?.f1 ?? null,
     ci: ciPayload,
+    mcnemar,
     markov_metrics: markovMetrics,
     baseline_metrics: baselineMetrics,
     reliability_bins: reliability.bins,
@@ -626,50 +798,61 @@ export function getModelPerformanceDashboard(mode: DataMode) {
     )
     .all(mode, source) as Array<Record<string, unknown>>;
 
-  const runs = runsRaw.map((r) => ({
-    id: Number(r.id),
-    model_name: String(r.model_name),
-    model_version: String(r.model_version),
-    dataset_source: String(r.dataset_source) as DatasetSource,
-    split_strategy: String(r.split_strategy),
-    train_size: Number(r.train_size),
-    eval_size: Number(r.eval_size),
-    metrics_sufficient: Boolean(r.metrics_sufficient),
-    status_note: String(r.status_note || ''),
-    accuracy: r.accuracy !== null ? Number(r.accuracy) : null,
-    precision_score: r.precision_score !== null ? Number(r.precision_score) : null,
-    recall_score: r.recall_score !== null ? Number(r.recall_score) : null,
-    f1_score: r.f1_score !== null ? Number(r.f1_score) : null,
-    false_alerts_per_shift: r.false_alerts_per_shift !== null ? Number(r.false_alerts_per_shift) : null,
-    missed_anomaly_rate: r.missed_anomaly_rate !== null ? Number(r.missed_anomaly_rate) : null,
-    ece: r.ece !== null ? Number(r.ece) : null,
-    baseline_accuracy: r.baseline_accuracy !== null ? Number(r.baseline_accuracy) : null,
-    baseline_precision: r.baseline_precision !== null ? Number(r.baseline_precision) : null,
-    baseline_recall: r.baseline_recall !== null ? Number(r.baseline_recall) : null,
-    baseline_f1: r.baseline_f1 !== null ? Number(r.baseline_f1) : null,
-    ci: (() => {
+  const runs = runsRaw.map((r) => {
+    const parsedCi = (() => {
       try {
-        return JSON.parse(String(r.ci_json || '{}'));
+        return JSON.parse(String(r.ci_json || '{}')) as {
+          accuracy?: { low: number; high: number } | null;
+          precision?: { low: number; high: number } | null;
+          recall?: { low: number; high: number } | null;
+          shifts?: number;
+          group_count?: number;
+          mcnemar?: McNemarComparison | null;
+        };
       } catch {
         return {};
       }
-    })(),
-    reliability_bins: (() => {
-      try {
-        return JSON.parse(String(r.reliability_bins_json || '[]'));
-      } catch {
-        return [];
-      }
-    })(),
-    risk_coverage: (() => {
-      try {
-        return JSON.parse(String(r.risk_coverage_json || '[]'));
-      } catch {
-        return [];
-      }
-    })(),
-    evaluated_at_utc: String(r.completed_at_utc),
-  }));
+    })();
+    return {
+      id: Number(r.id),
+      model_name: String(r.model_name),
+      model_version: String(r.model_version),
+      dataset_source: String(r.dataset_source) as DatasetSource,
+      split_strategy: String(r.split_strategy),
+      train_size: Number(r.train_size),
+      eval_size: Number(r.eval_size),
+      metrics_sufficient: Boolean(r.metrics_sufficient),
+      status_note: String(r.status_note || ''),
+      accuracy: r.accuracy !== null ? Number(r.accuracy) : null,
+      precision_score: r.precision_score !== null ? Number(r.precision_score) : null,
+      recall_score: r.recall_score !== null ? Number(r.recall_score) : null,
+      f1_score: r.f1_score !== null ? Number(r.f1_score) : null,
+      false_alerts_per_shift: r.false_alerts_per_shift !== null ? Number(r.false_alerts_per_shift) : null,
+      missed_anomaly_rate: r.missed_anomaly_rate !== null ? Number(r.missed_anomaly_rate) : null,
+      ece: r.ece !== null ? Number(r.ece) : null,
+      baseline_accuracy: r.baseline_accuracy !== null ? Number(r.baseline_accuracy) : null,
+      baseline_precision: r.baseline_precision !== null ? Number(r.baseline_precision) : null,
+      baseline_recall: r.baseline_recall !== null ? Number(r.baseline_recall) : null,
+      baseline_f1: r.baseline_f1 !== null ? Number(r.baseline_f1) : null,
+      ci: parsedCi,
+      mcnemar: parsedCi.mcnemar ?? null,
+      reliability_bins: (() => {
+        try {
+          return JSON.parse(String(r.reliability_bins_json || '[]'));
+        } catch {
+          return [];
+        }
+      })(),
+      risk_coverage: (() => {
+        try {
+          return JSON.parse(String(r.risk_coverage_json || '[]'));
+        } catch {
+          return [];
+        }
+      })(),
+      evaluated_at_utc: String(r.completed_at_utc),
+    };
+  });
 
   const latestSufficientRun = runs.find((r) => r.metrics_sufficient) || null;
   const latestRun = runs[0] || null;
@@ -813,7 +996,14 @@ export function getModelPerformanceDashboard(mode: DataMode) {
       key: 'statistical_significance',
       label: 'Statistical significance test vs Workflow Rules',
       status: 'Not Verified' as const,
-      detail: '95% Wilson intervals are shown per metric; formal paired significance testing requires larger multi-day real shift datasets.',
+      detail:
+        hasRealEval && latestSufficientRun?.mcnemar
+          ? `Exact paired McNemar computed on latest REAL run (${latestSufficientRun.mcnemar.discordant_pairs} discordant pair(s)${
+              latestSufficientRun.mcnemar.exact_two_sided_p_value !== null
+                ? `, p=${latestSufficientRun.mcnemar.exact_two_sided_p_value.toFixed(4)}`
+                : ''
+            }). Remains Not Verified until multi-shift physical walkthrough data meets power and sign-off criteria.`
+          : `95% Wilson intervals and exact paired McNemar counts run on held-out REAL evaluations (requires ≥ ${MIN_MCNEMAR_DISCORDANT_PAIRS} discordant pairs across multi-shift warehouse data for sign-off).`,
     },
     {
       key: 'robustness_slicing',

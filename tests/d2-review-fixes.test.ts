@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import Database from 'better-sqlite3';
 
 const ROOT_DIR = process.cwd();
@@ -758,3 +758,312 @@ test('Fix 5: RBAC role workflows (Administrator, Warehouse Manager, Operator, Vi
     await srv.stop();
   }
 });
+
+test('Follow-up 1: Anomalies keyboard isolation, native detail button, ConfidenceBadge Escape/Enter/Space isolation, and table headers', () => {
+  const anomaliesSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/pages/AnomaliesPage.tsx'), 'utf8');
+  const badgeSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/components/StatusBadge.tsx'), 'utf8');
+
+  // Row must NOT be keyboard-focusable or handle row-level Enter/Space keydown (prevents nested button bubbling bug)
+  assert.equal(/<tr[^>]*tabIndex=\{0\}/.test(anomaliesSrc), false, 'Anomaly table <tr> must not have tabIndex={0}');
+  assert.equal(/<tr[^>]*onKeyDown=/.test(anomaliesSrc), false, 'Anomaly table <tr> must not intercept nested onKeyDown');
+
+  // Native descriptively named button inside <th scope="row"> for incident selection
+  assert.match(anomaliesSrc, /<caption className="sr-only">/);
+  assert.match(anomaliesSrc, /<th scope="col"/);
+  assert.match(anomaliesSrc, /<th scope="row"/);
+  assert.match(anomaliesSrc, /aria-label=\{`Inspect anomaly \$\{an\.anomaly_uid\}/);
+  assert.match(anomaliesSrc, /aria-expanded=\{isSelected\}/);
+
+  // Pointer row click must isolate nested controls including data-row-isolate
+  assert.match(anomaliesSrc, /handleRowPointerClick/);
+  assert.match(anomaliesSrc, /\[data-row-isolate="true"\]/);
+
+  // ConfidenceBadge opens on focus or activation, closes on Escape, and stops propagation on Enter/Space without preventing native activation
+  assert.match(badgeSrc, /data-row-isolate="true"/);
+  assert.match(badgeSrc, /onFocus=\{\(\) => \{[\s\S]*?setOpen\(true\);[\s\S]*?\}\}/);
+  assert.match(badgeSrc, /if \(e\.key === 'Escape'\) \{[\s\S]*?e\.preventDefault\(\);[\s\S]*?e\.stopPropagation\(\);[\s\S]*?setOpen\(false\);[\s\S]*?\}/);
+  const enterBranch = badgeSrc.match(/else if \(e\.key === 'Enter' \|\| e\.key === ' '\) \{([\s\S]*?)\}/);
+  assert.ok(enterBranch, 'ConfidenceBadge must explicitly handle Enter/Space isolation');
+  assert.match(enterBranch[1], /e\.stopPropagation\(\);/);
+  assert.equal(/preventDefault/.test(enterBranch[1]), false, 'ConfidenceBadge must preserve native Enter/Space button activation');
+});
+
+test('Follow-up 2: Measurable WCAG 2.1 contrast ratios for light & opt-in dark display tokens and appearance persistence', () => {
+  const hexToRgb = (hex: string): [number, number, number] => {
+    const clean = hex.replace('#', '');
+    return [
+      parseInt(clean.slice(0, 2), 16),
+      parseInt(clean.slice(2, 4), 16),
+      parseInt(clean.slice(4, 6), 16),
+    ];
+  };
+  const relativeLuminance = (hex: string): number => {
+    const [r, g, b] = hexToRgb(hex).map((v) => {
+      const s = v / 255;
+      return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrastRatio = (fg: string, bg: string): number => {
+    const l1 = relativeLuminance(fg);
+    const l2 = relativeLuminance(bg);
+    const lighter = Math.max(l1, l2);
+    const darker = Math.min(l1, l2);
+    return (lighter + 0.05) / (darker + 0.05);
+  };
+
+  // Light appearance pairs (default)
+  const lightTextPairs: Array<[string, string, string, number]> = [
+    ['Light primary text on white panel', '#0F172A', '#FFFFFF', 4.5],
+    ['Light secondary text on white panel', '#334155', '#FFFFFF', 4.5],
+    ['Light muted text (slate-600) on white panel', '#475569', '#FFFFFF', 4.5],
+    ['Light muted text (slate-600) on canvas', '#475569', '#F4F6FA', 4.5],
+    ['Light primary CTA white on #C2410C', '#FFFFFF', '#C2410C', 4.5],
+    ['Light active nav #9A3412 on #FFF1E6', '#9A3412', '#FFF1E6', 4.5],
+    ['Light accent #C2410C on white', '#C2410C', '#FFFFFF', 4.5],
+    ['Light focus ring #C2410C on white', '#C2410C', '#FFFFFF', 3.0],
+  ];
+
+  // Dark appearance pairs (opt-in persistent)
+  const darkTextPairs: Array<[string, string, string, number]> = [
+    ['Dark primary text on panel', '#F8FAFC', '#131C2E', 4.5],
+    ['Dark secondary text on subtle card', '#E2E8F0', '#1C273D', 4.5],
+    ['Dark muted text on panel', '#B6C3D6', '#131C2E', 4.5],
+    ['Dark muted text on subtle card', '#B6C3D6', '#1C273D', 4.5],
+    ['Dark orange accent on panel', '#FB923C', '#131C2E', 4.5],
+    ['Dark orange accent on tinted nav', '#FB923C', '#2A1A10', 4.5],
+    ['Dark emerald status badge', '#6EE7B7', '#062C22', 4.5],
+    ['Dark amber status badge', '#FCD34D', '#2E1D07', 4.5],
+    ['Dark red status badge', '#FCA5A5', '#331015', 4.5],
+    ['Dark focus ring #FB923C on panel', '#FB923C', '#131C2E', 3.0],
+  ];
+
+  for (const [label, fg, bg, minRatio] of [...lightTextPairs, ...darkTextPairs]) {
+    const ratio = contrastRatio(fg, bg);
+    assert.ok(ratio >= minRatio, `${label} (${fg} on ${bg}) contrast ${ratio.toFixed(2)}:1 < ${minRatio}:1`);
+  }
+
+  const cssSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/index.css'), 'utf8');
+  const ctxSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/context/AppContext.tsx'), 'utf8');
+  const layoutSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/components/Layout.tsx'), 'utf8');
+  const settingsSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/pages/SettingsPage.tsx'), 'utf8');
+
+  assert.match(cssSrc, /html\.dark\s*\{/);
+  assert.match(cssSrc, /:focus-visible/);
+  assert.match(ctxSrc, /ble_appearance/);
+  assert.match(ctxSrc, /return 'light';/);
+  assert.match(layoutSrc, /toggleAppearance/);
+  assert.match(settingsSrc, /Display Appearance \(Personal Browser Preference\)/);
+});
+
+test('Follow-up 3: Exact paired McNemar p-value & guardrails (zero-evidence, zero-discordant, underpowered, simulated-only) and scratch API persistence', async () => {
+  // 1. Unit-check exact paired McNemar calculation in an isolated scratch DATA_DIR child process (never touching live DB)
+  const unitDataDir = createTempDataDir('ble-mcnemar-unit-');
+  const script = `
+    import assert from 'node:assert/strict';
+    import { computeMcNemarComparison, exactMcNemarTwoSidedPValue } from './src/server/validation.ts';
+
+    // Exact binomial p-values:
+    // b=9, c=1 -> n=10, k=1 -> 2 * (1 + 10) / 1024 = 22/1024 = 0.021484
+    assert.equal(exactMcNemarTwoSidedPValue(9, 1), 0.021484);
+    // b=10, c=0 -> 2 / 1024 = 0.001953
+    assert.equal(exactMcNemarTwoSidedPValue(10, 0), 0.001953);
+    // b=5, c=5 -> 1.0
+    assert.equal(exactMcNemarTwoSidedPValue(5, 5), 1);
+    // b=0, c=0 -> null
+    assert.equal(exactMcNemarTwoSidedPValue(0, 0), null);
+
+    // Zero-evidence state
+    const empty = computeMcNemarComparison([], [], 'REAL');
+    assert.equal(empty.status, 'insufficient_data');
+    assert.equal(empty.exact_two_sided_p_value, null);
+    assert.equal(empty.statistically_significant, false);
+
+    // Zero discordant pairs (both agree on all items)
+    const agreed = computeMcNemarComparison(
+      Array.from({ length: 12 }, () => ({ predicted: true, actual: true })),
+      Array.from({ length: 12 }, () => ({ predicted: true, actual: true })),
+      'REAL'
+    );
+    assert.equal(agreed.both_correct, 12);
+    assert.equal(agreed.discordant_pairs, 0);
+    assert.equal(agreed.status, 'no_discordant_pairs');
+    assert.equal(agreed.statistically_significant, false);
+
+    // Underpowered tiny discordant sample (b=6, c=0 => n=6 < 10) must NOT be flagged statistically_significant
+    const tinyModel = [
+      ...Array.from({ length: 6 }, () => ({ predicted: true, actual: true })),
+      ...Array.from({ length: 4 }, () => ({ predicted: false, actual: false })),
+    ];
+    const tinyRules = [
+      ...Array.from({ length: 6 }, () => ({ predicted: false, actual: true })),
+      ...Array.from({ length: 4 }, () => ({ predicted: false, actual: false })),
+    ];
+    const tiny = computeMcNemarComparison(tinyModel, tinyRules, 'REAL');
+    assert.equal(tiny.model_only_correct, 6);
+    assert.equal(tiny.baseline_only_correct, 0);
+    assert.equal(tiny.both_correct, 4);
+    assert.equal(tiny.status, 'underpowered');
+    assert.equal(tiny.statistically_significant, false);
+
+    // Large discordant sample (b=11, c=1) in SIMULATED mode must NEVER claim real-world statistical significance
+    const bigModel = [
+      ...Array.from({ length: 11 }, () => ({ predicted: true, actual: true })),
+      { predicted: false, actual: true },
+      ...Array.from({ length: 8 }, () => ({ predicted: false, actual: false })),
+    ];
+    const bigRules = [
+      ...Array.from({ length: 11 }, () => ({ predicted: false, actual: true })),
+      { predicted: true, actual: true },
+      ...Array.from({ length: 8 }, () => ({ predicted: false, actual: false })),
+    ];
+    const simRes = computeMcNemarComparison(bigModel, bigRules, 'SIMULATED');
+    assert.equal(simRes.discordant_pairs, 12);
+    assert.equal(simRes.status, 'simulated_only');
+    assert.equal(simRes.statistically_significant, false);
+
+    // Same large discordant sample in REAL mode reports evaluated exact p-value
+    const realRes = computeMcNemarComparison(bigModel, bigRules, 'REAL');
+    assert.equal(realRes.discordant_pairs, 12);
+    assert.equal(realRes.status, 'evaluated');
+    assert.equal(realRes.statistically_significant, true);
+    assert.ok(realRes.exact_two_sided_p_value !== null && realRes.exact_two_sided_p_value < 0.01);
+  `;
+
+  execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: ROOT_DIR,
+    env: {
+      ...process.env,
+      DATA_DIR: unitDataDir,
+      JWT_SECRET: STRONG_JWT_SECRET,
+      CREDENTIALS_SECRET: STRONG_CRED_SECRET,
+    },
+    stdio: 'pipe',
+  });
+
+  // 2. End-to-end scratch API verification for paired McNemar + truthful Validation Status + Runbook presence
+  const dataDir = createTempDataDir('ble-mcnemar-api-');
+  const srv = await startTestServer(dataDir);
+  try {
+    const token = await loginAs(srv.baseUrl, 'revadmin', 'RevAdmin!2026Strong');
+    const liveHeaders = {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      'X-Data-Mode': 'LIVE',
+    };
+    const demoHeaders = {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      'X-Data-Mode': 'DEMO',
+    };
+
+    // Record REAL sessions across 2 days so held-out evaluation runs on day 2 with paired predictions
+    const makeObs = (day: string, idx: number, prev: string, curr: string, isAnom: boolean) => ({
+      asset_id: `CART-MC-${idx + 1}`,
+      previous_zone_name: prev,
+      true_zone_name: curr,
+      observed_at_utc: `${day}T${String(8 + (idx % 12)).padStart(2, '0')}:${String((idx * 5) % 60).padStart(2, '0')}:00.000Z`,
+      site_name: 'Main Warehouse',
+      is_anomaly: isAnom,
+      severity: isAnom ? 'High' : 'Low',
+    });
+
+    const realObs = [
+      // Train day (normal transitions build route history)
+      ...Array.from({ length: 12 }, (_, i) => makeObs('2026-12-01', i, 'Receiving', 'Storage', false)),
+      // Held-out day (mix of normal, backward, and rare transitions)
+      ...Array.from({ length: 5 }, (_, i) => makeObs('2026-12-02', i, 'Receiving', 'Storage', false)),
+      ...Array.from({ length: 5 }, (_, i) => makeObs('2026-12-02', i + 5, 'Dispatch', 'Receiving', true)),
+    ];
+
+    const realSess = await fetch(`${srv.baseUrl}/api/validation/sessions`, {
+      method: 'POST',
+      headers: liveHeaders,
+      body: JSON.stringify({
+        session_name: 'Scratch McNemar REAL Session',
+        dataset_source: 'REAL',
+        site_name: 'Main Warehouse',
+        operator_name: 'independent_observer',
+        observations: realObs,
+      }),
+    });
+    assert.equal(realSess.status, 201);
+
+    const evalRes = await fetch(`${srv.baseUrl}/api/validation/evaluate`, {
+      method: 'POST',
+      headers: liveHeaders,
+      body: JSON.stringify({ split_by: 'day', dataset_source: 'REAL' }),
+    });
+    assert.equal(evalRes.status, 200);
+    const evalBody = (await evalRes.json()) as {
+      eval_size: number;
+      mcnemar: {
+        total_paired: number;
+        both_correct: number;
+        model_only_correct: number;
+        baseline_only_correct: number;
+        both_wrong: number;
+        discordant_pairs: number;
+        statistically_significant: boolean;
+      };
+    };
+    assert.equal(evalBody.mcnemar.total_paired, evalBody.eval_size);
+    assert.equal(
+      evalBody.mcnemar.both_correct +
+        evalBody.mcnemar.model_only_correct +
+        evalBody.mcnemar.baseline_only_correct +
+        evalBody.mcnemar.both_wrong,
+      evalBody.eval_size
+    );
+    assert.equal(
+      evalBody.mcnemar.discordant_pairs,
+      evalBody.mcnemar.model_only_correct + evalBody.mcnemar.baseline_only_correct
+    );
+
+    // Persisted in /api/model-performance with truthful Not Verified checklist
+    const perfRes = await fetch(`${srv.baseUrl}/api/model-performance`, { headers: liveHeaders });
+    assert.equal(perfRes.status, 200);
+    const perfBody = (await perfRes.json()) as {
+      latest_evaluation: { mcnemar?: { total_paired: number } | null } | null;
+      validation_checklist: Array<{ key: string; status: string }>;
+    };
+    assert.equal(perfBody.latest_evaluation?.mcnemar?.total_paired, evalBody.eval_size);
+    const statItem = perfBody.validation_checklist.find((i) => i.key === 'statistical_significance');
+    assert.equal(statItem?.status, 'Not Verified');
+
+    // SIMULATED session in DEMO mode must report simulated_only and never statistically_significant
+    const simSess = await fetch(`${srv.baseUrl}/api/validation/sessions`, {
+      method: 'POST',
+      headers: demoHeaders,
+      body: JSON.stringify({
+        session_name: 'Scratch McNemar DEMO Session',
+        dataset_source: 'SIMULATED',
+        site_name: 'Demo Site',
+        operator_name: 'sim_runner',
+        observations: realObs,
+      }),
+    });
+    assert.equal(simSess.status, 201);
+    const simEval = await fetch(`${srv.baseUrl}/api/validation/evaluate`, {
+      method: 'POST',
+      headers: demoHeaders,
+      body: JSON.stringify({ split_by: 'day', dataset_source: 'SIMULATED' }),
+    });
+    assert.equal(simEval.status, 200);
+    const simEvalBody = (await simEval.json()) as {
+      mcnemar: { dataset_source: string; statistically_significant: boolean };
+    };
+    assert.equal(simEvalBody.mcnemar.dataset_source, 'SIMULATED');
+    assert.equal(simEvalBody.mcnemar.statistically_significant, false);
+  } finally {
+    await srv.stop();
+  }
+
+  // 3. Confirm ForecastPerformancePage renders the expandable Physical Verification Protocol & paired McNemar section
+  const pageSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/pages/ForecastPerformancePage.tsx'), 'utf8');
+  assert.match(pageSrc, /Physical Verification Protocol \(Field Runbook\)/);
+  assert.match(pageSrc, /POST \/api\/validation\/sessions/);
+  assert.match(pageSrc, /Paired McNemar Test/);
+  assert.match(pageSrc, /aria-expanded=\{runbookOpen\}/);
+});
+

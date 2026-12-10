@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Download, Check, Search as SearchIcon, MessageSquare, ShieldAlert, AlertTriangle } from 'lucide-react';
+import { Download, Check, Search as SearchIcon, MessageSquare, ShieldAlert, AlertTriangle, X } from 'lucide-react';
 import { apiFetch, exportRowsToCsv, formatLocalTime } from '../lib/api.js';
 import { useModeData } from '../lib/useModeData.js';
 import { hasPermission } from '../lib/permissions.js';
@@ -84,13 +84,21 @@ export const AnomaliesPage: React.FC = () => {
 
   const selectedActions = selected ? actions.filter((act) => act.entity_id === selected.anomaly_uid) : [];
 
+  const handleRowPointerClick = (e: React.MouseEvent<HTMLTableRowElement>, anomalyUid: string) => {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button, a, input, select, textarea, [role="tooltip"], [data-row-isolate="true"]')) {
+      return;
+    }
+    setSelectedUid(anomalyUid);
+  };
+
   const renderEmptyState = () => {
     if (anomalies.length === 0 && !movementEvidence?.sample_size) {
       return (
         <div className="p-12 text-center space-y-2">
-          <ShieldAlert className="w-7 h-7 text-slate-300 mx-auto" aria-hidden="true" />
-          <div className="text-sm font-medium text-slate-700">No movement data available.</div>
-          <p className="text-xs text-slate-500 max-w-md mx-auto">
+          <ShieldAlert className="w-7 h-7 text-slate-500 mx-auto" aria-hidden="true" />
+          <div className="text-sm font-medium text-slate-800">No movement data available.</div>
+          <p className="text-xs text-slate-600 max-w-md mx-auto">
             Workflow compliance cannot be verified until BLE observations and zone transitions are recorded in{' '}
             {dataMode === 'DEMO' ? 'SIMULATED' : 'LIVE'} mode.
           </p>
@@ -100,13 +108,13 @@ export const AnomaliesPage: React.FC = () => {
     if (anomalies.length === 0) {
       return (
         <div className="p-12 text-center space-y-2">
-          <ShieldAlert className="w-7 h-7 text-emerald-500 mx-auto" aria-hidden="true" />
-          <div className="text-sm font-medium text-slate-800">
+          <ShieldAlert className="w-7 h-7 text-emerald-600 mx-auto" aria-hidden="true" />
+          <div className="text-sm font-medium text-slate-900">
             {dataMode === 'DEMO'
               ? 'No anomalies detected in observed simulated movements.'
               : 'No anomalies detected in observed movements.'}
           </div>
-          <p className="text-xs text-slate-500">
+          <p className="text-xs text-slate-600">
             n={movementEvidence?.sample_size} observed zone transitions · {dataMode === 'DEMO' ? 'SIMULATED' : 'REAL'} · Last transition{' '}
             {movementEvidence?.last_observed_utc ? formatLocalTime(movementEvidence.last_observed_utc) : 'unavailable'}
           </p>
@@ -115,8 +123,8 @@ export const AnomaliesPage: React.FC = () => {
     }
     return (
       <div className="p-12 text-center space-y-2">
-        <ShieldAlert className="w-7 h-7 text-slate-300 mx-auto" aria-hidden="true" />
-        <div className="text-sm font-medium text-slate-700">No anomalies match the selected filters</div>
+        <ShieldAlert className="w-7 h-7 text-slate-500 mx-auto" aria-hidden="true" />
+        <div className="text-sm font-medium text-slate-800">No anomalies match the selected filters</div>
       </div>
     );
   };
@@ -126,7 +134,7 @@ export const AnomaliesPage: React.FC = () => {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-slate-900">Workflow Anomaly Detection</h1>
-          <p className="text-sm text-slate-500">
+          <p className="text-sm text-slate-600">
             Flags unusual asset movement and deviations from expected workflows ({dataMode === 'DEMO' ? 'SIMULATED DATA' : 'LIVE DATA'}).
           </p>
         </div>
@@ -136,7 +144,7 @@ export const AnomaliesPage: React.FC = () => {
           onClick={() =>
             exportRowsToCsv(`anomalies_${dataMode.toLowerCase()}.csv`, filtered as unknown as Array<Record<string, unknown>>)
           }
-          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 disabled:opacity-50 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
         >
           <Download className="w-3.5 h-3.5" aria-hidden="true" /> Export Incidents CSV
         </button>
@@ -151,16 +159,16 @@ export const AnomaliesPage: React.FC = () => {
       {dataMode === 'LIVE' && dataSufficiency && !dataSufficiency.sufficient_for_anomaly && (
         <div className="bg-white border border-amber-300 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="flex items-start gap-2.5">
-            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
+            <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
             <div>
               <div className="font-semibold text-slate-900">Zone-Sequence Anomaly Scoring: Data Insufficient</div>
-              <div className="text-slate-600 mt-0.5">{dataSufficiency.reasons.join(' · ')}</div>
+              <div className="text-slate-700 mt-0.5">{dataSufficiency.reasons.join(' · ')}</div>
             </div>
           </div>
           <button
             type="button"
             onClick={() => setActivePage('gateways')}
-            className="px-3 py-1.5 font-medium bg-amber-600 hover:bg-amber-700 text-white rounded-lg shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+            className="px-3 py-1.5 font-semibold bg-[#C2410C] hover:bg-[#9A3412] text-white rounded-lg shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
           >
             Configure Gateway Zones
           </button>
@@ -170,21 +178,21 @@ export const AnomaliesPage: React.FC = () => {
       {/* Filters */}
       <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center gap-3">
         <div className="relative flex-1 min-w-[200px]">
-          <SearchIcon className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
+          <SearchIcon className="w-4 h-4 text-slate-600 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
           <input
             type="text"
             aria-label="Search anomalies"
             placeholder="Search Anomaly ID, Asset, Trigger, Type..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="w-full pl-9 pr-3 py-1.5 text-sm bg-white border border-slate-200 text-slate-900 placeholder:text-slate-400 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+            className="w-full pl-9 pr-3 py-1.5 text-sm bg-white border border-slate-300 text-slate-900 placeholder:text-slate-600 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
           />
         </div>
         <select
           aria-label="Filter by severity"
           value={severityFilter}
           onChange={(e) => setSeverityFilter(e.target.value)}
-          className="text-sm border border-slate-200 rounded-lg px-3 py-1.5 bg-white text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+          className="text-sm border border-slate-300 rounded-lg px-3 py-1.5 bg-white text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
         >
           <option value="ALL">All Severities</option>
           <option value="High">High</option>
@@ -195,7 +203,7 @@ export const AnomaliesPage: React.FC = () => {
           aria-label="Filter by status"
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value)}
-          className="text-sm border border-slate-200 rounded-lg px-3 py-1.5 bg-white text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+          className="text-sm border border-slate-300 rounded-lg px-3 py-1.5 bg-white text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
         >
           <option value="ALL">All Statuses</option>
           <option value="Open">Open</option>
@@ -222,41 +230,51 @@ export const AnomaliesPage: React.FC = () => {
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse text-xs">
+                  <caption className="sr-only">
+                    Detected workflow anomalies. Activate an Anomaly ID button to inspect incident details.
+                  </caption>
                   <thead>
-                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-medium">
-                      <th className="py-2.5 px-4">Anomaly ID</th>
-                      <th className="py-2.5 px-3">Asset</th>
-                      <th className="py-2.5 px-3">Type</th>
-                      <th className="py-2.5 px-3">Detected</th>
-                      <th className="py-2.5 px-3">Current → Expected</th>
-                      <th className="py-2.5 px-3 text-right">Risk Index</th>
-                      <th className="py-2.5 px-3">Confidence</th>
-                      <th className="py-2.5 px-3">Severity</th>
-                      <th className="py-2.5 px-4">Status</th>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-700 font-semibold">
+                      <th scope="col" className="py-2.5 px-4">Anomaly ID</th>
+                      <th scope="col" className="py-2.5 px-3">Asset</th>
+                      <th scope="col" className="py-2.5 px-3">Type</th>
+                      <th scope="col" className="py-2.5 px-3">Detected</th>
+                      <th scope="col" className="py-2.5 px-3">Observed / Expected Zone</th>
+                      <th scope="col" className="py-2.5 px-3 text-right">Risk Index</th>
+                      <th scope="col" className="py-2.5 px-3">Confidence</th>
+                      <th scope="col" className="py-2.5 px-3">Severity</th>
+                      <th scope="col" className="py-2.5 px-4">Status</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody className="divide-y divide-slate-200">
                     {filtered.map((an) => {
                       const evidenceNote = an.abstention_reason || an.uncertainty_note || null;
+                      const isSelected = selected?.anomaly_uid === an.anomaly_uid;
                       return (
                         <tr
                           key={an.anomaly_uid}
-                          tabIndex={0}
-                          onClick={() => setSelectedUid(an.anomaly_uid)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ' ') {
-                              e.preventDefault();
-                              setSelectedUid(an.anomaly_uid);
-                            }
-                          }}
-                          className={`cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#EA580C] ${
-                            selected?.anomaly_uid === an.anomaly_uid ? 'bg-[#FFF7ED]' : 'hover:bg-slate-50'
+                          onClick={(e) => handleRowPointerClick(e, an.anomaly_uid)}
+                          className={`cursor-pointer transition-colors ${
+                            isSelected ? 'bg-[#FFF7ED]' : 'hover:bg-slate-50'
                           }`}
                         >
-                          <td className="py-2.5 px-4 font-mono font-semibold text-[#C2410C]">{an.anomaly_uid}</td>
+                          <th scope="row" className="py-2.5 px-4 text-left font-normal">
+                            <button
+                              type="button"
+                              aria-expanded={isSelected}
+                              aria-label={`Inspect anomaly ${an.anomaly_uid} for asset ${an.asset_id} (${an.anomaly_type})`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedUid(an.anomaly_uid);
+                              }}
+                              className="inline-flex items-center rounded px-1 -mx-1 py-0.5 font-mono font-semibold text-[#C2410C] hover:text-[#9A3412] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+                            >
+                              {an.anomaly_uid}
+                            </button>
+                          </th>
                           <td className="py-2.5 px-3 font-mono font-semibold text-slate-900">{an.asset_id}</td>
                           <td className="py-2.5 px-3 font-medium text-slate-900">{an.anomaly_type}</td>
-                          <td className="py-2.5 px-3 font-mono text-slate-500 whitespace-nowrap">
+                          <td className="py-2.5 px-3 font-mono text-slate-600 whitespace-nowrap">
                             {formatLocalTime(an.detection_ts_utc)}
                           </td>
                           <td className="py-2.5 px-3 text-slate-700">
@@ -264,7 +282,7 @@ export const AnomaliesPage: React.FC = () => {
                           </td>
                           <td className="py-2.5 px-3 text-right font-mono tabular-nums">
                             <span className="font-bold text-slate-900">{an.anomaly_score}</span>
-                            <span className="text-slate-400"> ({an.markov_score}/{an.rules_score})</span>
+                            <span className="text-slate-600"> ({an.markov_score}/{an.rules_score})</span>
                           </td>
                           <td className="py-2.5 px-3">
                             <ConfidenceBadge
@@ -291,15 +309,28 @@ export const AnomaliesPage: React.FC = () => {
 
           {/* Anomaly Detail View & Operator Actions */}
           {selected && (
-            <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-xs space-y-4">
+            <section
+              aria-labelledby="anomaly-detail-heading"
+              className="bg-white border border-slate-200 rounded-xl p-5 shadow-xs space-y-4"
+            >
               <div className="flex items-start justify-between gap-2 border-b border-slate-200 pb-3">
-                <div>
+                <div className="min-w-0">
                   <div className="text-xs font-mono font-semibold text-[#C2410C]">
                     {selected.anomaly_uid} · {selected.asset_id}
                   </div>
-                  <h2 className="text-base font-bold text-slate-900">{selected.anomaly_type}</h2>
+                  <h2 id="anomaly-detail-heading" className="text-base font-bold text-slate-900">
+                    {selected.anomaly_type}
+                  </h2>
                 </div>
-                <div className="flex flex-col items-end gap-1.5">
+                <div className="flex flex-col items-end gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedUid(null)}
+                    aria-label={`Close details for ${selected.anomaly_uid}`}
+                    className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium text-slate-700 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+                  >
+                    <X className="w-3.5 h-3.5" aria-hidden="true" /> Close
+                  </button>
                   <SeverityBadge severity={selected.severity} />
                   <ConfidenceBadge
                     category={selected.confidence_category}
@@ -312,41 +343,41 @@ export const AnomaliesPage: React.FC = () => {
               <div className="space-y-2 text-xs">
                 {selected.trigger_condition && (
                   <div className="p-2.5 bg-slate-100 rounded-lg border border-slate-200">
-                    <div className="font-semibold text-slate-800">Trigger Condition</div>
-                    <div className="text-slate-600 mt-0.5">{selected.trigger_condition}</div>
+                    <div className="font-semibold text-slate-900">Trigger Condition</div>
+                    <div className="text-slate-700 mt-0.5">{selected.trigger_condition}</div>
                   </div>
                 )}
                 <div className="p-3 bg-slate-50 rounded-lg space-y-1">
-                  <div className="font-semibold text-slate-800">Why Classified as Anomalous</div>
-                  <p className="text-slate-600 leading-relaxed">{selected.explanation}</p>
+                  <div className="font-semibold text-slate-900">Why Classified as Anomalous</div>
+                  <p className="text-slate-700 leading-relaxed">{selected.explanation}</p>
                 </div>
                 <div className="grid grid-cols-3 gap-2 font-mono tabular-nums text-center">
                   <div className="p-2 bg-slate-50 rounded-lg">
-                    <div className="text-[11px] text-slate-500">Composite</div>
+                    <div className="text-[11px] text-slate-600">Composite</div>
                     <div className="text-sm font-bold text-slate-900">{selected.anomaly_score}</div>
                   </div>
                   <div className="p-2 bg-slate-50 rounded-lg">
-                    <div className="text-[11px] text-slate-500">Route History</div>
+                    <div className="text-[11px] text-slate-600">Route History</div>
                     <div className="text-sm font-bold text-[#C2410C]">{selected.markov_score}</div>
                   </div>
                   <div className="p-2 bg-slate-50 rounded-lg">
-                    <div className="text-[11px] text-slate-500">Rules</div>
-                    <div className="text-sm font-bold text-slate-800">{selected.rules_score}</div>
+                    <div className="text-[11px] text-slate-600">Rules</div>
+                    <div className="text-sm font-bold text-slate-900">{selected.rules_score}</div>
                   </div>
                 </div>
                 <div>
-                  <span className="font-semibold text-slate-700">Expected Route:</span>{' '}
-                  <span className="font-mono text-slate-600">{selected.expected_route.join(' → ')}</span>
+                  <span className="font-semibold text-slate-800">Expected Route:</span>{' '}
+                  <span className="font-mono text-slate-700">{selected.expected_route.join(' → ')}</span>
                 </div>
                 <div>
-                  <span className="font-semibold text-slate-700">Actual Route:</span>{' '}
+                  <span className="font-semibold text-slate-800">Actual Route:</span>{' '}
                   <span className="font-mono text-red-700">{selected.actual_route.join(' → ') || 'N/A'}</span>
                 </div>
-                <div className="p-2.5 bg-[#FFF7ED] border border-[#FED7AA] rounded-lg text-slate-800">
+                <div className="p-2.5 bg-[#FFF7ED] border border-[#FED7AA] rounded-lg text-slate-900">
                   <strong>Recommended Action:</strong> {selected.recommended_action}
                 </div>
                 {(selected.abstention_reason || selected.uncertainty_note) && (
-                  <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-amber-900">
+                  <div className="p-2.5 bg-amber-50 border border-amber-300 rounded-lg text-amber-950">
                     <strong>Evidence-Backed Uncertainty / Abstention:</strong>{' '}
                     {selected.abstention_reason || selected.uncertainty_note}
                   </div>
@@ -355,21 +386,21 @@ export const AnomaliesPage: React.FC = () => {
 
               {/* Operator Action Buttons */}
               <div className="space-y-2 pt-2 border-t border-slate-200">
-                <div className="text-xs font-semibold text-slate-700">Operator Actions</div>
+                <div className="text-xs font-semibold text-slate-800">Operator Actions</div>
                 {canActionAnomalies ? (
                   <>
                     <div className="flex flex-wrap gap-2">
                       <button
                         type="button"
                         onClick={() => void handleAction(selected.anomaly_uid, 'acknowledge')}
-                        className="px-2.5 py-1.5 text-xs font-medium bg-amber-50 border border-amber-200 text-amber-800 hover:bg-amber-100 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+                        className="px-2.5 py-1.5 text-xs font-medium bg-amber-50 border border-amber-300 text-amber-900 hover:bg-amber-100 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
                       >
                         Acknowledge
                       </button>
                       <button
                         type="button"
                         onClick={() => void handleAction(selected.anomaly_uid, 'investigate')}
-                        className="px-2.5 py-1.5 text-xs font-medium bg-[#FFF1E6] border border-[#FED7AA] text-[#C2410C] hover:bg-[#FFEDD5] rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+                        className="px-2.5 py-1.5 text-xs font-medium bg-[#FFF1E6] border border-[#FED7AA] text-[#9A3412] hover:bg-[#FFEDD5] rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
                       >
                         Investigate
                       </button>
@@ -378,7 +409,7 @@ export const AnomaliesPage: React.FC = () => {
                         onClick={() =>
                           void handleAction(selected.anomaly_uid, 'resolve', commentText || 'Resolved by operator')
                         }
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-emerald-600 text-white hover:bg-emerald-700 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-emerald-700 text-white hover:bg-emerald-800 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
                       >
                         <Check className="w-3 h-3" aria-hidden="true" /> Resolve
                       </button>
@@ -387,7 +418,7 @@ export const AnomaliesPage: React.FC = () => {
                         onClick={() =>
                           void handleAction(selected.anomaly_uid, 'dismiss', commentText || 'Dismissed as false positive')
                         }
-                        className="px-2.5 py-1.5 text-xs font-medium bg-slate-100 text-slate-700 hover:bg-slate-200 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+                        className="px-2.5 py-1.5 text-xs font-medium bg-slate-100 text-slate-800 hover:bg-slate-200 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
                       >
                         Dismiss
                       </button>
@@ -400,21 +431,21 @@ export const AnomaliesPage: React.FC = () => {
                         placeholder="Add operator note or resolution reason..."
                         value={commentText}
                         onChange={(e) => setCommentText(e.target.value)}
-                        className="flex-1 text-xs bg-white border border-slate-200 text-slate-900 placeholder:text-slate-400 rounded-lg px-2.5 py-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+                        className="flex-1 text-xs bg-white border border-slate-300 text-slate-900 placeholder:text-slate-600 rounded-lg px-2.5 py-1.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
                       />
                       <button
                         type="button"
                         onClick={() =>
                           commentText.trim() && void handleAction(selected.anomaly_uid, 'comment', commentText)
                         }
-                        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-slate-900 hover:bg-slate-800 text-white rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+                        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-slate-900 hover:bg-slate-800 text-white rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
                       >
                         <MessageSquare className="w-3 h-3" aria-hidden="true" /> Note
                       </button>
                     </div>
                   </>
                 ) : (
-                  <p className="text-xs text-slate-500">
+                  <p className="text-xs text-slate-600">
                     Read-only access ({user?.role_name}). Operator, Manager, or Administrator role is required to acknowledge or resolve anomalies.
                   </p>
                 )}
@@ -422,28 +453,28 @@ export const AnomaliesPage: React.FC = () => {
 
               {/* Operator Audit Trail */}
               <div className="pt-2 border-t border-slate-200">
-                <div className="text-xs font-semibold text-slate-700 mb-2">Operator Audit Trail</div>
+                <div className="text-xs font-semibold text-slate-800 mb-2">Operator Audit Trail</div>
                 {selectedActions.length === 0 ? (
-                  <div className="text-xs text-slate-400">No operator actions recorded yet.</div>
+                  <div className="text-xs text-slate-600">No operator actions recorded yet.</div>
                 ) : (
                   <div className="space-y-1.5 max-h-36 overflow-y-auto text-xs">
                     {selectedActions.map((act) => (
-                      <div key={act.id} className="p-2 bg-slate-50 rounded border border-slate-100">
-                        <div className="flex justify-between font-medium text-slate-800">
+                      <div key={act.id} className="p-2 bg-slate-50 rounded border border-slate-200">
+                        <div className="flex justify-between font-medium text-slate-900">
                           <span>
                             {act.action_type} · {act.actor_username}
                           </span>
-                          <span className="font-mono text-[11px] text-slate-400">
+                          <span className="font-mono text-[11px] text-slate-600">
                             {formatLocalTime(act.created_at_utc)}
                           </span>
                         </div>
-                        {act.comment && <div className="text-slate-600 mt-0.5">{act.comment}</div>}
+                        {act.comment && <div className="text-slate-700 mt-0.5">{act.comment}</div>}
                       </div>
                     ))}
                   </div>
                 )}
               </div>
-            </div>
+            </section>
           )}
         </div>
       )}

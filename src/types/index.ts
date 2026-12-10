@@ -805,6 +805,22 @@ export interface RiskCoveragePoint {
   selective_accuracy: number | null;
 }
 
+export interface McNemarComparison {
+  total_paired: number;
+  both_correct: number;
+  model_only_correct: number;
+  baseline_only_correct: number;
+  both_wrong: number;
+  discordant_pairs: number;
+  exact_two_sided_p_value: number | null;
+  min_discordant_pairs: number;
+  dataset_source: DatasetSource;
+  direction: 'model_higher' | 'baseline_higher' | 'tied' | 'no_discordant' | 'no_data';
+  status: 'insufficient_data' | 'no_discordant_pairs' | 'underpowered' | 'simulated_only' | 'evaluated';
+  statistically_significant: boolean;
+  note: string;
+}
+
 export interface PersistedEvaluationRun {
   id: number;
   model_name: string;
@@ -832,7 +848,9 @@ export interface PersistedEvaluationRun {
     recall?: { low: number; high: number } | null;
     shifts?: number;
     group_count?: number;
+    mcnemar?: McNemarComparison | null;
   };
+  mcnemar?: McNemarComparison | null;
   reliability_bins: ReliabilityBin[];
   risk_coverage: RiskCoveragePoint[];
   evaluated_at_utc: string;

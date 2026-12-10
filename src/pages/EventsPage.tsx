@@ -2,6 +2,8 @@ import React, { useEffect, useState, useCallback } from 'react';
 import { Download, Search, Eye, X } from 'lucide-react';
 import { apiFetch, exportRowsToCsv, formatLocalTime } from '../lib/api.js';
 import { useApp } from '../context/AppContext.js';
+import { useModeData } from '../lib/useModeData.js';
+import { PageErrorBanner, PageLoadingPanel } from '../components/StatusBadge.js';
 
 interface EventItem {
   event_id: string;
@@ -19,24 +21,50 @@ interface EventItem {
 
 export const EventsPage: React.FC = () => {
   const { dataMode, refreshTick } = useApp();
-  const [events, setEvents] = useState<EventItem[]>([]);
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState('ALL');
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<EventItem | null>(null);
   const pageSize = 20;
 
-  const load = useCallback(async () => {
-    const res = await apiFetch<{ events: EventItem[] }>(
-      `/api/events?type=${encodeURIComponent(typeFilter)}&search=${encodeURIComponent(search)}&limit=200`
-    );
-    setEvents(res.events);
-  }, [typeFilter, search]);
+  const fetchEvents = useCallback(
+    async (mode: 'LIVE' | 'DEMO') => {
+      const res = await apiFetch<{ events: EventItem[] }>(
+        `/api/events?type=${encodeURIComponent(typeFilter)}&search=${encodeURIComponent(search)}&limit=200`,
+        { modeOverride: mode }
+      );
+      return Array.isArray(res?.events) ? res.events : [];
+    },
+    [typeFilter, search]
+  );
+
+  const {
+    data: eventsData,
+    loading,
+    refreshing,
+    error,
+    reload,
+  } = useModeData(fetchEvents, {
+    dataMode,
+    refreshTick,
+    extraDeps: [typeFilter, search],
+  });
 
   useEffect(() => {
-    load().catch(() => {});
-  }, [dataMode, refreshTick, load]);
+    setSelected(null);
+    setPage(1);
+  }, [dataMode]);
 
+  useEffect(() => {
+    if (!selected) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSelected(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selected]);
+
+  const events = eventsData ?? [];
   const totalPages = Math.max(1, Math.ceil(events.length / pageSize));
   const paged = events.slice((page - 1) * pageSize, page * pageSize);
 
@@ -44,23 +72,24 @@ export const EventsPage: React.FC = () => {
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">Event History</h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400">
+          <h1 className="text-xl font-bold text-slate-900">Event History</h1>
+          <p className="text-sm text-slate-500">
             Unified searchable audit stream of BLE transitions, anomalies, gateway status changes, and operator actions ({dataMode} DATA).
+            {refreshing && <span className="ml-2 text-xs text-slate-400">Refreshing…</span>}
           </p>
         </div>
         <button
           disabled={events.length === 0}
           onClick={() => exportRowsToCsv(`events_${dataMode.toLowerCase()}.csv`, events as unknown as Array<Record<string, unknown>>)}
-          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 rounded-lg disabled:opacity-50"
         >
           <Download className="w-3.5 h-3.5" /> Export Events CSV
         </button>
       </div>
 
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-wrap items-center gap-3">
+      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center gap-3">
         <div className="relative flex-1 min-w-[220px]">
-          <Search className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
             placeholder="Search Event ID, Asset, Beacon, Gateway, Description..."
@@ -69,7 +98,7 @@ export const EventsPage: React.FC = () => {
               setSearch(e.target.value);
               setPage(1);
             }}
-            className="w-full pl-9 pr-3 py-1.5 text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 rounded-lg"
+            className="w-full pl-9 pr-3 py-1.5 text-sm bg-white border border-slate-200 text-slate-900 placeholder:text-slate-400 rounded-lg"
           />
         </div>
         <select
@@ -78,7 +107,7 @@ export const EventsPage: React.FC = () => {
             setTypeFilter(e.target.value);
             setPage(1);
           }}
-          className="text-sm border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+          className="text-sm border border-slate-200 rounded-lg px-3 py-1.5 bg-white text-slate-900"
         >
           <option value="ALL">All Event Types</option>
           <option value="BLE Telemetry">BLE Telemetry (Latest &amp; History)</option>
@@ -91,9 +120,28 @@ export const EventsPage: React.FC = () => {
         </select>
       </div>
 
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xs overflow-hidden">
+      {error && eventsData && (
+        <PageErrorBanner
+          title="Unable to refresh event history"
+          message={error}
+          onRetry={reload}
+          retrying={refreshing}
+        />
+      )}
+
+      {loading && !eventsData ? (
+        <PageLoadingPanel label={`Loading event history for ${dataMode} mode...`} />
+      ) : error && !eventsData ? (
+        <PageErrorBanner
+          title={`Could not load event history in ${dataMode} mode`}
+          message={error}
+          onRetry={reload}
+          blocking
+        />
+      ) : (
+      <div className="bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden">
         {paged.length === 0 ? (
-          <div className="p-10 text-center text-xs text-slate-500 dark:text-slate-400">No events found matching filters in {dataMode} mode.</div>
+          <div className="p-10 text-center text-xs text-slate-500">Confirmed empty: no events found matching filters in {dataMode} mode.</div>
         ) : (
           <>
             <div className="overflow-x-auto">
@@ -147,6 +195,7 @@ export const EventsPage: React.FC = () => {
           </>
         )}
       </div>
+      )}
 
       {selected && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 dark:bg-black/70 p-4">

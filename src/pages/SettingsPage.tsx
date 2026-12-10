@@ -11,7 +11,8 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../lib/api.js';
 import { useApp } from '../context/AppContext.js';
-import { StatusLabel } from '../components/StatusBadge.js';
+import { PageErrorBanner, PageLoadingPanel, StatusLabel } from '../components/StatusBadge.js';
+import { hasPermission } from '../lib/permissions.js';
 import type { ModelVersion, Role, User } from '../types/index.js';
 
 const featureNames: Record<string, string> = {
@@ -31,11 +32,15 @@ const defaultNotes = new Set([
 const displayNote = (note?: string) => !note || defaultNotes.has(note) ? '' : note;
 
 export const SettingsPage: React.FC = () => {
-  const { notify, soundEnabled, toggleSound, setActivePage, settingsTab, setSettingsTab, triggerRefresh } = useApp();
+  const { notify, soundEnabled, toggleSound, setActivePage, settingsTab, setSettingsTab, triggerRefresh, user } = useApp();
+  const canManageSettings = hasPermission(user, 'write:settings');
+  const canManageUsers = hasPermission(user, 'write:users');
   const [settings, setSettings] = useState<Record<string, unknown>>({});
   const [models, setModels] = useState<ModelVersion[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [roles, setRoles] = useState<Role[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [recomputing, setRecomputing] = useState(false);
   const [updatingModel, setUpdatingModel] = useState<string | null>(null);
@@ -51,22 +56,37 @@ export const SettingsPage: React.FC = () => {
   const [uRole, setURole] = useState('3');
 
   const load = useCallback(async () => {
-    const [sRes, uRes] = await Promise.all([
-      apiFetch<{ settings: Record<string, unknown>; models: ModelVersion[] }>('/api/settings'),
-      apiFetch<{ users: User[]; roles: Role[] }>('/api/users'),
-    ]);
-    setSettings(sRes.settings);
-    setModels(sRes.models);
-    setNoteDrafts(
-      Object.fromEntries(sRes.models.map((m) => [m.version, displayNote(m.calibration_notes)]))
-    );
-    setUsers(uRes.users);
-    setRoles(uRes.roles);
-  }, []);
+    setLoadError(null);
+    try {
+      const [sRes, uRes] = await Promise.all([
+        apiFetch<{ settings: Record<string, unknown>; models: ModelVersion[] }>('/api/settings'),
+        canManageUsers
+          ? apiFetch<{ users: User[]; roles: Role[] }>('/api/users')
+          : Promise.resolve({ users: [] as User[], roles: [] as Role[] }),
+      ]);
+      setSettings(sRes.settings);
+      setModels(sRes.models);
+      setNoteDrafts(
+        Object.fromEntries(sRes.models.map((m) => [m.version, displayNote(m.calibration_notes)]))
+      );
+      setUsers(uRes.users);
+      setRoles(uRes.roles);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Failed to load settings');
+    } finally {
+      setLoading(false);
+    }
+  }, [canManageUsers]);
 
   useEffect(() => {
-    load().catch(() => {});
+    load();
   }, [load]);
+
+  useEffect(() => {
+    if (!canManageUsers && settingsTab === 'users') {
+      setSettingsTab('general');
+    }
+  }, [canManageUsers, settingsTab, setSettingsTab]);
 
   const updateField = (key: string, val: unknown) => {
     setSettings((prev) => ({ ...prev, [key]: val }));
@@ -187,7 +207,7 @@ export const SettingsPage: React.FC = () => {
             Configure warehouse metadata, telemetry deduplication &amp; stale thresholds, forecast settings, and RBAC users.
           </p>
         </div>
-        {settingsTab !== 'users' && (
+        {settingsTab !== 'users' && canManageSettings && (
           <button
             type="button"
             disabled={saving}
@@ -197,16 +217,34 @@ export const SettingsPage: React.FC = () => {
             <Save className="w-3.5 h-3.5" /> {saving ? 'Saving...' : 'Save Settings'}
           </button>
         )}
+        {!canManageSettings && (
+          <span className="rounded-lg border border-slate-200 bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-600">
+            Read-only configuration ({user?.role_name || 'Viewer'} role) · Browser alert sound remains personal
+          </span>
+        )}
       </div>
 
+      {loadError && (
+        <PageErrorBanner
+          title="Could not load settings"
+          message={loadError}
+          onRetry={load}
+          blocking={loading}
+        />
+      )}
+
+      {loading ? (
+        <PageLoadingPanel label="Loading workspace settings..." />
+      ) : (
+      <>
       {/* Tabs */}
       <div className="flex flex-wrap gap-1 p-1 bg-white border border-[#E1E6EF] rounded-xl w-fit">
         {([
           ['general', 'General & Warehouse'],
           ['data', 'Data & Alerts'],
           ['ai', 'Forecasts & Thresholds'],
-          ['users', 'Users & RBAC Roles'],
-        ] as const).map(([id, label]) => (
+          ...(canManageUsers ? ([['users', 'Users & RBAC Roles']] as const) : []),
+        ] as ReadonlyArray<readonly ['general' | 'data' | 'ai' | 'users', string]>).map(([id, label]) => (
           <button
             key={id}
             type="button"
@@ -224,7 +262,7 @@ export const SettingsPage: React.FC = () => {
 
       {settingsTab === 'general' && (
         <div className="space-y-5">
-          <div className="bg-white border border-[#E1E6EF] rounded-2xl p-6 shadow-xs grid grid-cols-1 md:grid-cols-2 gap-4">
+          <fieldset disabled={!canManageSettings} className="bg-white border border-[#E1E6EF] rounded-2xl p-6 shadow-xs grid grid-cols-1 md:grid-cols-2 gap-4 disabled:opacity-75">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Application Name</label>
               <input value={String(settings['general.appName'] || '')} onChange={(e) => updateField('general.appName', e.target.value)} className="w-full text-sm bg-white border border-slate-200 text-slate-900 rounded-lg px-3 py-2 focus:outline-none focus:border-[#EA580C]" />
@@ -248,7 +286,7 @@ export const SettingsPage: React.FC = () => {
                 <option value="imperial">Imperial</option>
               </select>
             </div>
-          </div>
+          </fieldset>
 
           <div className="bg-white border border-[#E1E6EF] rounded-2xl p-6 shadow-xs flex flex-wrap items-center justify-between gap-4">
             <div className="space-y-1">
@@ -301,7 +339,7 @@ export const SettingsPage: React.FC = () => {
 
       {settingsTab === 'data' && (
         <div className="space-y-5">
-          <div className="bg-white border border-[#E1E6EF] rounded-2xl p-6 shadow-xs grid grid-cols-1 md:grid-cols-2 gap-4">
+          <fieldset disabled={!canManageSettings} className="bg-white border border-[#E1E6EF] rounded-2xl p-6 shadow-xs grid grid-cols-1 md:grid-cols-2 gap-4 disabled:opacity-75">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Telemetry Retention (Days)</label>
               <input type="number" value={Number(settings['data.retentionDays'] ?? 90)} onChange={(e) => updateField('data.retentionDays', Number(e.target.value))} className="w-full text-sm font-mono bg-white border border-slate-200 text-slate-900 rounded-lg px-3 py-2 focus:outline-none focus:border-[#EA580C]" />
@@ -322,7 +360,7 @@ export const SettingsPage: React.FC = () => {
               <label className="block text-xs font-medium text-slate-700 mb-1">Alert Grouping Cooldown (sec)</label>
               <input type="number" value={Number(settings['alerts.cooldownSec'] ?? 60)} onChange={(e) => updateField('alerts.cooldownSec', Number(e.target.value))} className="w-full text-sm font-mono bg-white border border-slate-200 text-slate-900 rounded-lg px-3 py-2 focus:outline-none focus:border-[#EA580C]" />
             </div>
-          </div>
+          </fieldset>
 
           <div className="bg-white border border-[#E1E6EF] rounded-2xl p-6 shadow-xs flex flex-wrap items-center justify-between gap-4">
             <div className="space-y-1">
@@ -357,7 +395,7 @@ export const SettingsPage: React.FC = () => {
       )}
 
       {settingsTab === 'ai' && (
-        <div className="space-y-5">
+        <fieldset disabled={!canManageSettings} className="space-y-5 disabled:opacity-80">
           {/* Global AI Enablement & Route Anomaly Thresholds */}
           <div className="bg-white border border-[#E1E6EF] rounded-2xl p-6 shadow-xs space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -797,10 +835,10 @@ export const SettingsPage: React.FC = () => {
               })}
             </div>
           </div>
-        </div>
+        </fieldset>
       )}
 
-      {settingsTab === 'users' && (
+      {settingsTab === 'users' && canManageUsers && (
         <div className="bg-white border border-[#E1E6EF] rounded-2xl shadow-xs overflow-hidden">
           <div className="px-5 py-3.5 border-b border-[#E1E6EF] flex items-center justify-between">
             <span className="text-sm font-semibold text-slate-900">Operator Accounts &amp; Role-Based Access Control</span>
@@ -885,6 +923,8 @@ export const SettingsPage: React.FC = () => {
             </div>
           </form>
         </div>
+      )}
+      </>
       )}
     </div>
   );

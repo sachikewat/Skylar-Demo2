@@ -2,13 +2,14 @@ import React, { useEffect, useState, useCallback } from 'react';
 import { Plus, Edit2, Trash2, Info } from 'lucide-react';
 import { apiFetch, formatDuration } from '../lib/api.js';
 import { useApp } from '../context/AppContext.js';
-import { StatusLabel } from '../components/StatusBadge.js';
+import { PageErrorBanner, PageLoadingPanel, StatusLabel } from '../components/StatusBadge.js';
+import { useModeData } from '../lib/useModeData.js';
+import { hasPermission } from '../lib/permissions.js';
 import type { Gateway, Zone } from '../types/index.js';
 
 export const ZonesPage: React.FC = () => {
-  const { dataMode, refreshTick, notify, confirmAction } = useApp();
-  const [zones, setZones] = useState<Zone[]>([]);
-  const [gateways, setGateways] = useState<Gateway[]>([]);
+  const { dataMode, refreshTick, notify, confirmAction, user } = useApp();
+  const canManageZones = hasPermission(user, 'write:zones');
   const [showModal, setShowModal] = useState(false);
   const [editing, setEditing] = useState<Zone | null>(null);
 
@@ -20,18 +21,24 @@ export const ZonesPage: React.FC = () => {
   const [maxDwell, setMaxDwell] = useState(360);
   const [selectedGws, setSelectedGws] = useState<string[]>([]);
 
-  const load = useCallback(async () => {
+  const fetchZonesAndGateways = useCallback(async (mode: 'LIVE' | 'DEMO') => {
     const [zRes, gRes] = await Promise.all([
-      apiFetch<{ zones: Zone[] }>('/api/zones'),
-      apiFetch<{ gateways: Gateway[] }>('/api/gateways'),
+      apiFetch<{ zones: Zone[] }>('/api/zones', { modeOverride: mode }),
+      apiFetch<{ gateways: Gateway[] }>('/api/gateways', { modeOverride: mode }),
     ]);
-    setZones(zRes.zones);
-    setGateways(gRes.gateways);
+    return {
+      zones: Array.isArray(zRes?.zones) ? zRes.zones : [],
+      gateways: Array.isArray(gRes?.gateways) ? gRes.gateways : [],
+    };
   }, []);
 
-  useEffect(() => {
-    load().catch(() => {});
-  }, [dataMode, refreshTick, load]);
+  const { data: zoneBundle, loading, refreshing, error, reload: load } = useModeData(fetchZonesAndGateways, {
+    dataMode,
+    refreshTick,
+  });
+
+  const zones = zoneBundle?.zones ?? [];
+  const gateways = zoneBundle?.gateways ?? [];
 
   const openCreate = () => {
     setEditing(null);
@@ -117,16 +124,28 @@ export const ZonesPage: React.FC = () => {
             Configure warehouse zones, dwell SLA rules, gateway associations, and floor schematic labels ({dataMode} DATA).
           </p>
         </div>
-        <button
-          onClick={openCreate}
-          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg"
-        >
-          <Plus className="w-3.5 h-3.5" /> Add Zone
-        </button>
+        {canManageZones && (
+          <button
+            onClick={openCreate}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg"
+          >
+            <Plus className="w-3.5 h-3.5" /> Add Zone
+          </button>
+        )}
       </div>
 
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 flex items-center gap-2.5 text-xs text-slate-600 dark:text-slate-400">
-        <Info className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+      {error && zoneBundle && (
+        <PageErrorBanner title="Unable to refresh zones" message={error} onRetry={load} retrying={refreshing} />
+      )}
+
+      {loading && !zoneBundle ? (
+        <PageLoadingPanel label={`Loading warehouse zones for ${dataMode} mode...`} />
+      ) : error && !zoneBundle ? (
+        <PageErrorBanner title={`Could not load zones in ${dataMode} mode`} message={error} onRetry={load} blocking />
+      ) : (
+      <>
+      <div className="bg-white border border-slate-200 rounded-xl p-3.5 flex items-center gap-2.5 text-xs text-slate-600">
+        <Info className="w-4 h-4 text-blue-600 shrink-0" />
         <span>
           Schematic layout blocks label logical warehouse areas for operators. Layout placement does not imply calibrated RF/BLE propagation boundaries.
         </span>
@@ -166,17 +185,21 @@ export const ZonesPage: React.FC = () => {
               </div>
             </div>
 
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-              <button onClick={() => openEdit(z)} className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg">
-                <Edit2 className="w-3.5 h-3.5" /> Configure
-              </button>
-              <button onClick={() => handleDelete(z)} className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-lg">
-                <Trash2 className="w-3.5 h-3.5" /> Delete
-              </button>
-            </div>
+            {canManageZones && (
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <button onClick={() => openEdit(z)} className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-lg">
+                  <Edit2 className="w-3.5 h-3.5" /> Configure
+                </button>
+                <button onClick={() => handleDelete(z)} className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 rounded-lg">
+                  <Trash2 className="w-3.5 h-3.5" /> Delete
+                </button>
+              </div>
+            )}
           </div>
         ))}
       </div>
+      </>
+      )}
 
       {showModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 dark:bg-black/70 p-4">

@@ -35,7 +35,7 @@ const NAV_ITEMS: NavGroupItem[] = [
   { id: 'live-tracking', match: ['live-tracking'], label: 'Live Tracking', icon: MapPin },
   {
     id: 'anomalies',
-    match: ['anomalies', 'eta', 'congestion'],
+    match: ['anomalies', 'eta', 'congestion', 'forecast-performance'],
     label: 'Anomalies & AI',
     icon: ShieldAlert,
   },
@@ -59,6 +59,7 @@ const SEARCH_PAGES: SearchPageEntry[] = [
   { id: 'anomalies', label: 'Anomalies', section: 'Anomalies & AI', keywords: 'alerts outliers route deviations' },
   { id: 'eta', label: 'Dispatch ETA', section: 'Anomalies & AI', keywords: 'sla predictions delivery time' },
   { id: 'congestion', label: 'Congestion', section: 'Anomalies & AI', keywords: 'bottlenecks traffic dwell zones' },
+  { id: 'forecast-performance', label: 'Forecast Performance', section: 'Anomalies & AI', keywords: 'validation calibration accuracy drift reliability model card' },
   { id: 'gateways', label: 'Gateways', section: 'Floor & Setup', keywords: 'antennas receivers ble hardware' },
   { id: 'gateway-api', label: 'Gateway API', section: 'Floor & Setup', keywords: 'endpoints webhook ingest packets' },
   { id: 'assets', label: 'Assets', section: 'Floor & Setup', keywords: 'carts pallets equipment inventory' },
@@ -138,7 +139,8 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
       )
     : SEARCH_PAGES.slice(0, 6);
 
-  const badgeStatus = dataMode === 'DEMO' ? 'SIMULATED' : systemStatus?.system_status ?? 'Checking';
+  const activeSystemStatus = systemStatus && systemStatus.data_mode === dataMode ? systemStatus : null;
+  const badgeStatus = dataMode === 'DEMO' ? 'SIMULATED' : activeSystemStatus?.system_status ?? 'Checking';
   const badgeStyle =
     badgeStatus === 'LIVE'
       ? {
@@ -157,11 +159,13 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
         }
       : badgeStatus === 'OFFLINE'
       ? { wrap: 'bg-red-50 border-red-200 text-red-700', dot: 'bg-red-600' }
-      : { wrap: 'bg-slate-50 border-slate-200 text-slate-700', dot: 'bg-slate-500' }; 
+      : { wrap: 'bg-slate-50 border-slate-200 text-slate-700', dot: 'bg-slate-500' };
 
-  const lastDataLabel = systemStatus?.last_data_utc
-    ? `Last data: ${formatLocalTime(systemStatus.last_data_utc)}`
-    : 'Last data: None received';
+  const lastDataLabel = activeSystemStatus?.last_data_utc
+    ? `Last data: ${formatLocalTime(activeSystemStatus.last_data_utc)}`
+    : activeSystemStatus
+    ? 'Last data: None received'
+    : 'Checking gateway freshness...';
 
   const initials = (user?.full_name || user?.username || 'OP')
     .split(/\s+/)
@@ -433,7 +437,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
               <button
                 type="button"
                 onClick={() => setActivePage('gateways')}
-                title={`${systemStatus?.reason || 'Telemetry status'} · ${lastDataLabel}`}
+                title={`${activeSystemStatus?.reason || 'Checking telemetry status'} · ${lastDataLabel}`}
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-xl border whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C] ${badgeStyle.wrap}`}
               >
                 <span className={`w-2 h-2 rounded-full shrink-0 ${badgeStyle.dot}`} aria-hidden="true" />

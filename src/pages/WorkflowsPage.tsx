@@ -2,7 +2,9 @@ import React, { useEffect, useState, useCallback } from 'react';
 import { Plus, ArrowRight, AlertTriangle, CheckCircle2, Clock } from 'lucide-react';
 import { apiFetch, formatDuration } from '../lib/api.js';
 import { useApp } from '../context/AppContext.js';
-import { StatusLabel } from '../components/StatusBadge.js';
+import { PageErrorBanner, PageLoadingPanel, StatusLabel } from '../components/StatusBadge.js';
+import { useModeData } from '../lib/useModeData.js';
+import { hasPermission } from '../lib/permissions.js';
 import type { Workflow, Zone } from '../types/index.js';
 
 interface AssetJourney {
@@ -17,10 +19,8 @@ interface AssetJourney {
 }
 
 export const WorkflowsPage: React.FC = () => {
-  const { dataMode, refreshTick, notify } = useApp();
-  const [workflows, setWorkflows] = useState<Workflow[]>([]);
-  const [journeys, setJourneys] = useState<AssetJourney[]>([]);
-  const [zones, setZones] = useState<Zone[]>([]);
+  const { dataMode, refreshTick, notify, user } = useApp();
+  const canManageWorkflows = hasPermission(user, 'write:zones');
   const [showCreate, setShowCreate] = useState(false);
   const [wfName, setWfName] = useState('');
   const [wfType, setWfType] = useState('All');
@@ -28,19 +28,26 @@ export const WorkflowsPage: React.FC = () => {
   const [wfMax, setWfMax] = useState(900);
   const [wfSequence, setWfSequence] = useState('Receiving,Storage,Dispatch');
 
-  const load = useCallback(async () => {
+  const fetchWorkflows = useCallback(async (mode: 'LIVE' | 'DEMO') => {
     const [wRes, zRes] = await Promise.all([
-      apiFetch<{ workflows: Workflow[]; assetJourneys: AssetJourney[] }>('/api/workflows'),
-      apiFetch<{ zones: Zone[] }>('/api/zones'),
+      apiFetch<{ workflows: Workflow[]; assetJourneys: AssetJourney[] }>('/api/workflows', { modeOverride: mode }),
+      apiFetch<{ zones: Zone[] }>('/api/zones', { modeOverride: mode }),
     ]);
-    setWorkflows(wRes.workflows);
-    setJourneys(wRes.assetJourneys);
-    setZones(zRes.zones);
+    return {
+      workflows: Array.isArray(wRes?.workflows) ? wRes.workflows : [],
+      journeys: Array.isArray(wRes?.assetJourneys) ? wRes.assetJourneys : [],
+      zones: Array.isArray(zRes?.zones) ? zRes.zones : [],
+    };
   }, []);
 
-  useEffect(() => {
-    load().catch(() => {});
-  }, [dataMode, refreshTick, load]);
+  const { data: wfBundle, loading, refreshing, error, reload: load } = useModeData(fetchWorkflows, {
+    dataMode,
+    refreshTick,
+  });
+
+  const workflows = wfBundle?.workflows ?? [];
+  const journeys = wfBundle?.journeys ?? [];
+  const zones = wfBundle?.zones ?? [];
 
   const activeWf = workflows[0];
   const expectedSequence = activeWf?.expected_sequence || ['Receiving', 'Storage', 'Dispatch'];
@@ -81,14 +88,26 @@ export const WorkflowsPage: React.FC = () => {
             Compare expected sequential zone progression against actual observed asset journeys and SLA thresholds ({dataMode} DATA).
           </p>
         </div>
-        <button
-          onClick={() => setShowCreate(true)}
-          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg"
-        >
-          <Plus className="w-3.5 h-3.5" /> Define Workflow
-        </button>
+        {canManageWorkflows && (
+          <button
+            onClick={() => setShowCreate(true)}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg"
+          >
+            <Plus className="w-3.5 h-3.5" /> Define Workflow
+          </button>
+        )}
       </div>
 
+      {error && wfBundle && (
+        <PageErrorBanner title="Unable to refresh workflows" message={error} onRetry={load} retrying={refreshing} />
+      )}
+
+      {loading && !wfBundle ? (
+        <PageLoadingPanel label={`Loading workflows for ${dataMode} mode...`} />
+      ) : error && !wfBundle ? (
+        <PageErrorBanner title={`Could not load workflows in ${dataMode} mode`} message={error} onRetry={load} blocking />
+      ) : (
+      <>
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {workflows.map((wf) => (
           <div key={wf.id} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 shadow-xs space-y-3">
@@ -205,6 +224,8 @@ export const WorkflowsPage: React.FC = () => {
           </div>
         )}
       </div>
+      </>
+      )}
 
       {showCreate && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 dark:bg-black/70 p-4">

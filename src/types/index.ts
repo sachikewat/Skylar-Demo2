@@ -733,6 +733,7 @@ export interface SystemStatusSummary {
   gateway_offline_sec: number;
   total_gateways: number;
   online_gateways: number;
+  degraded_gateways?: number;
   offline_gateways: number;
   fresh_data_gateways: number;
   observation_count: number;
@@ -837,8 +838,39 @@ export interface PersistedEvaluationRun {
   evaluated_at_utc: string;
 }
 
+export interface AnalyticsProvenanceMeta {
+  source: DatasetSource;
+  sampleSize: number;
+  windowStartUtc: string | null;
+  windowEndUtc: string | null;
+  calculatedAtUtc: string;
+  available: boolean;
+  unavailableReason?: string | null;
+  basis?: string;
+}
+
+export interface ValidationChecklistItem {
+  key: string;
+  label: string;
+  status: 'Verified' | 'Simulated Only' | 'Pending' | 'Not Verified';
+  detail: string;
+}
+
+export interface ForecastModuleReadiness {
+  key: string;
+  display_name: string;
+  status_label: string;
+  enabled: boolean;
+  sample_size: number;
+  required_samples: number;
+  last_updated_utc: string | null;
+  summary: string;
+}
+
 export interface ModelPerformanceDashboardResponse {
   model_name: string;
+  display_name?: string;
+  baseline_display_name?: string;
   model_version: string;
   data_mode: DataMode;
   dataset_source: DatasetSource;
@@ -873,5 +905,15 @@ export interface ModelPerformanceDashboardResponse {
     created_at_utc: string;
   }>;
   total_ground_truth_observations: number;
+  module_readiness?: ForecastModuleReadiness[];
+  model_card?: {
+    intended_use: string;
+    inputs: string;
+    outputs: string;
+    limitations: string[];
+    provenance_policy: string;
+  };
+  validation_checklist?: ValidationChecklistItem[];
 }
+
 

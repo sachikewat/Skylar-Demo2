@@ -2,7 +2,9 @@ import React, { useEffect, useState, useCallback } from 'react';
 import { Router, Package, X, Plus, RefreshCw, Radio, Globe, Code2, AlertTriangle } from 'lucide-react';
 import { apiFetch, formatDuration, formatLocalTime, formatRelativeAge } from '../lib/api.js';
 import { useApp } from '../context/AppContext.js';
-import { StatusLabel } from '../components/StatusBadge.js';
+import { PageErrorBanner, StatusLabel } from '../components/StatusBadge.js';
+import { useModeData } from '../lib/useModeData.js';
+import { hasPermission } from '../lib/permissions.js';
 import { Warehouse3DView } from '../components/Warehouse3DView.js';
 import type {
   Asset,
@@ -250,14 +252,9 @@ function WarehouseView({ zones, gateways, assets, dataMode, selectedAssetId, onS
 }
 
 export const LiveTrackingPage: React.FC = () => {
-  const { dataMode, refreshTick, setActivePage, notify, systemStatus: contextStatus } = useApp();
-  const [zones, setZones] = useState<Zone[]>([]);
-  const [gateways, setGateways] = useState<Gateway[]>([]);
-  const [assets, setAssets] = useState<Asset[]>([]);
-  const [beacons, setBeacons] = useState<Beacon[]>([]);
-  const [liveTags, setLiveTags] = useState<LiveObservedTag[]>([]);
-  const [apiEndpoints, setApiEndpoints] = useState<GatewayApiEndpointStatus[]>([]);
-  const [localSystemStatus, setLocalSystemStatus] = useState<SystemStatusSummary | null>(null);
+  const { dataMode, refreshTick, setActivePage, notify, systemStatus: contextStatus, user } = useApp();
+  const canManageAssets = hasPermission(user, 'write:assets');
+  const canManageGateways = hasPermission(user, 'write:gateways');
   const [refreshingApi, setRefreshingApi] = useState(false);
   const [tagSearch, setTagSearch] = useState('');
   const [mapView, setMapView] = useState<'3d' | 'zones'>('3d');
@@ -267,7 +264,6 @@ export const LiveTrackingPage: React.FC = () => {
   const selectedAsset = assetDetail?.mode === dataMode && assetDetail.payload.asset.asset_id === selectedAssetId
     ? assetDetail.payload
     : null;
-  const [loading, setLoading] = useState(true);
 
   const [filterAssetId, setFilterAssetId] = useState('');
   const [filterZone, setFilterZone] = useState('ALL');
@@ -291,41 +287,53 @@ export const LiveTrackingPage: React.FC = () => {
   const [assetBeaconInput, setAssetBeaconInput] = useState('');
   const [savingAsset, setSavingAsset] = useState(false);
 
-  const loadFloor = useCallback(async () => {
-    try {
-      const [zRes, gRes, aRes, bRes, sRes, stRes] = await Promise.all([
-        apiFetch<{ zones: Zone[] }>('/api/zones'),
-        apiFetch<{ gateways: Gateway[] }>('/api/gateways'),
-        apiFetch<{ assets: Asset[] }>('/api/assets'),
-        apiFetch<{ beacons: Beacon[] }>('/api/beacons'),
-        apiFetch<{
-          tags: LiveObservedTag[];
-          endpoints: GatewayApiEndpointStatus[];
-        }>('/api/live-tracking/stream?limit=300'),
-        apiFetch<SystemStatusSummary>('/api/system/status'),
-      ]);
-      setZones(Array.isArray(zRes?.zones) ? zRes.zones : []);
-      setGateways(Array.isArray(gRes?.gateways) ? gRes.gateways : []);
-      setAssets(Array.isArray(aRes?.assets) ? aRes.assets : []);
-      setBeacons(Array.isArray(bRes?.beacons) ? bRes.beacons : []);
-      setLiveTags(Array.isArray(sRes?.tags) ? sRes.tags : []);
-      setApiEndpoints(Array.isArray(sRes?.endpoints) ? sRes.endpoints : []);
-      setLocalSystemStatus(stRes && typeof stRes === 'object' ? stRes : null);
-    } catch {
-      // Transient fetch errors are retried automatically by apiFetch and next refreshTick
-    } finally {
-      setLoading(false);
-    }
+  const fetchFloor = useCallback(async (mode: 'LIVE' | 'DEMO') => {
+    const [zRes, gRes, aRes, bRes, sRes, stRes] = await Promise.all([
+      apiFetch<{ zones: Zone[] }>('/api/zones', { modeOverride: mode }),
+      apiFetch<{ gateways: Gateway[] }>('/api/gateways', { modeOverride: mode }),
+      apiFetch<{ assets: Asset[] }>('/api/assets', { modeOverride: mode }),
+      apiFetch<{ beacons: Beacon[] }>('/api/beacons', { modeOverride: mode }),
+      apiFetch<{
+        tags: LiveObservedTag[];
+        endpoints: GatewayApiEndpointStatus[];
+      }>('/api/live-tracking/stream?limit=300', { modeOverride: mode }),
+      apiFetch<SystemStatusSummary>('/api/system/status', { modeOverride: mode }),
+    ]);
+    return {
+      zones: Array.isArray(zRes?.zones) ? zRes.zones : [],
+      gateways: Array.isArray(gRes?.gateways) ? gRes.gateways : [],
+      assets: Array.isArray(aRes?.assets) ? aRes.assets : [],
+      beacons: Array.isArray(bRes?.beacons) ? bRes.beacons : [],
+      liveTags: Array.isArray(sRes?.tags) ? sRes.tags : [],
+      apiEndpoints: Array.isArray(sRes?.endpoints) ? sRes.endpoints : [],
+      localSystemStatus: stRes && typeof stRes === 'object' ? stRes : null,
+    };
   }, []);
 
-  useEffect(() => {
-    setLoading(true);
-    loadFloor();
-  }, [dataMode, loadFloor]);
+  const {
+    data: floorData,
+    loading,
+    refreshing,
+    error: floorError,
+    reload: loadFloor,
+  } = useModeData(fetchFloor, {
+    dataMode,
+    refreshTick,
+  });
+
+  const zones = floorData?.zones ?? [];
+  const gateways = floorData?.gateways ?? [];
+  const assets = floorData?.assets ?? [];
+  const beacons = floorData?.beacons ?? [];
+  const liveTags = floorData?.liveTags ?? [];
+  const apiEndpoints = floorData?.apiEndpoints ?? [];
+  const localSystemStatus = floorData?.localSystemStatus ?? null;
 
   useEffect(() => {
-    if (refreshTick > 0) loadFloor();
-  }, [refreshTick, loadFloor]);
+    setSelectedAssetId(null);
+    setAssetDetail(null);
+    setFilterZone('ALL');
+  }, [dataMode]);
 
   const handleRefreshLiveApi = async () => {
     setRefreshingApi(true);
@@ -523,7 +531,7 @@ export const LiveTrackingPage: React.FC = () => {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {dataMode === 'LIVE' && (
+          {dataMode === 'LIVE' && canManageAssets && (
             <button
               onClick={() => openQuickAssetModal()}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-orange-600 hover:bg-orange-700 rounded-lg"
@@ -534,9 +542,20 @@ export const LiveTrackingPage: React.FC = () => {
         </div>
       </div>
 
+      {floorError && (
+        <PageErrorBanner
+          title={floorData ? 'Unable to refresh live tracking floor' : `Could not load live tracking in ${dataMode} mode`}
+          message={floorError}
+          onRetry={loadFloor}
+          retrying={refreshing}
+          blocking={!floorData}
+        />
+      )}
+
       {/* Unified LIVE Status & Quick Setup Bar */}
       {(() => {
-        const effStatus = localSystemStatus || contextStatus;
+        const matchedContextStatus = contextStatus && contextStatus.data_mode === dataMode ? contextStatus : null;
+        const effStatus = localSystemStatus || matchedContextStatus;
         const bleLatestEp = apiEndpoints.find((e) => e.endpoint_key === 'ble_latest');
         const bleLatestStatus = bleLatestEp?.status || 'NOT TESTED';
         const onlineGwCount = effStatus?.online_gateways ?? gateways.filter((g) => String(g.status).toUpperCase() === 'ONLINE').length;
@@ -549,7 +568,7 @@ export const LiveTrackingPage: React.FC = () => {
               <span className="tabular-nums text-slate-600">Last packet: {latestDataTs ? formatLocalTime(latestDataTs) : 'None received'}</span>
               {dataMode === 'DEMO' && <StatusLabel label="SIMULATED" />}
             </div>
-            {dataMode === 'LIVE' && (
+            {dataMode === 'LIVE' && canManageGateways && (
               <details className="border-t border-slate-100 pt-2">
                 <summary className="cursor-pointer font-semibold text-orange-900">Gateway tools{unmappedGateways.length > 0 ? ' · ' + unmappedGateways.length + ' unmapped' : ''}</summary>
                 <div className="mt-2 space-y-2">
@@ -688,11 +707,11 @@ export const LiveTrackingPage: React.FC = () => {
         </button>
       </div>
 
-          {loading ? (
+          {loading && !floorData ? (
             <div className="h-52 rounded-xl bg-orange-50 motion-safe:animate-pulse" aria-label="Loading warehouse map" />
-          ) : mapView === '3d' ? (
+          ) : floorError && !floorData ? null : mapView === '3d' ? (
             <WarehouseView key={dataMode} zones={safeZones} gateways={safeGateways} assets={filteredAssets}
-              dataMode={dataMode} selectedAssetId={selectedAssetId} onSelect={setSelectedAssetId} onOpenZoneModal={openZoneGatewayModal} />
+              dataMode={dataMode} selectedAssetId={selectedAssetId} onSelect={setSelectedAssetId} onOpenZoneModal={canManageGateways ? openZoneGatewayModal : undefined} />
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4 min-h-[380px]">
               {zones.map((zone) => {

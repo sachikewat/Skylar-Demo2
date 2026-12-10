@@ -1,13 +1,15 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Activity,
   AlertCircle,
   AlertTriangle,
   ArrowUpRight,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Circle,
+  ClipboardList,
   ListChecks,
   MapPin,
   Package,
@@ -15,13 +17,22 @@ import {
   RefreshCw,
   Router,
   ShieldAlert,
+  TrendingUp,
 } from 'lucide-react';
 import { apiFetch, formatDuration, formatLocalTime, formatRelativeAge } from '../lib/api.js';
+import { useModeData } from '../lib/useModeData.js';
+import { hasPermission, isManagerOrAdmin, isOperatorUser } from '../lib/permissions.js';
 import { useApp, type NavPageId } from '../context/AppContext.js';
 import { InteractiveBarChart, SmoothAreaChart } from '../components/Charts.js';
-import { StatusLabel } from '../components/StatusBadge.js';
+import {
+  AnalyticsProvenanceBar,
+  ConfidenceBadge,
+  SeverityBadge,
+  StatusLabel,
+} from '../components/StatusBadge.js';
 import { DemoControlPanel } from '../components/DemoControlPanel.js';
 import type {
+  AnalyticsProvenanceMeta,
   DataSufficiencyReport,
   GatewayApiEndpointStatus,
   MarkovModelSummary,
@@ -53,6 +64,33 @@ interface OverviewResponse {
     delayedAssets: number;
     avgDwellSec: number;
     lastPacketAtUtc?: string | null;
+  };
+  managerKpis?: {
+    throughputCompleted: number;
+    inFlightAssets: number;
+    slaAtRiskCount: number;
+    anomalyResolutionRatePct: number | null;
+    totalAnomaliesCount: number;
+    resolvedAnomaliesCount: number;
+    gatewayAvailabilityPct: number | null;
+    freshGateways: number;
+    totalGateways: number;
+  };
+  assetsNeedingCheck?: Array<{
+    asset_id: string;
+    name: string;
+    current_zone_name: string;
+    zone_confidence: number;
+    confidence_category: string;
+    uncertainty_reason: string | null;
+    anomaly_status: string;
+    last_seen_utc: string | null;
+  }>;
+  analyticsMeta?: {
+    overall?: AnalyticsProvenanceMeta;
+    dwell?: AnalyticsProvenanceMeta;
+    confidenceTrend?: AnalyticsProvenanceMeta;
+    movements?: AnalyticsProvenanceMeta;
   };
   zoneDistribution: Array<{ name: string; count: number }>;
   dwellByZone: Array<{ zone: string; avgDwellSec: number; expectedDwellSec: number; assetCount: number }>;
@@ -97,16 +135,30 @@ interface OverviewResponse {
     estimated_zone_name: string | null;
     transition_label: string;
     zone_confidence: number;
+    confidence_category?: string;
+    uncertainty_reason?: string | null;
   }>;
   alerts: Array<{
     alert_uid: string;
     alert_type: string;
     severity: string;
+    status?: string;
     title: string;
     message: string;
     trigger_condition?: string | null;
     confidence_category?: string | null;
     created_at_utc: string;
+  }>;
+  openAnomalies?: Array<{
+    anomaly_uid: string;
+    asset_id: string;
+    anomaly_type: string;
+    severity: string;
+    confidence_category?: string;
+    confidence_score?: number;
+    uncertainty_note?: string | null;
+    explanation?: string;
+    detection_ts_utc: string;
   }>;
   dataSufficiency?: DataSufficiencyReport;
   gatewayApiEndpoints?: GatewayApiEndpointStatus[];
@@ -120,45 +172,50 @@ export const OverviewPage: React.FC = () => {
     setSelectedAssetId,
     systemStatus: contextStatus,
     openAlertsCount,
+    user,
+    notify,
+    triggerRefresh,
   } = useApp();
 
-  const [data, setData] = useState<OverviewResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const [setupExpanded, setSetupExpanded] = useState(false);
+  const { data, loading, error, reload } = useModeData<OverviewResponse>(
+    dataMode,
+    refreshTick,
+    (mode) => apiFetch<OverviewResponse>('/api/overview', { modeOverride: mode })
+  );
+
+  const [setupExpandedOverride, setSetupExpandedOverride] = useState<boolean | null>(null);
   const [showDiagnostics, setShowDiagnostics] = useState(false);
   const [chartTab, setChartTab] = useState<'occupancy' | 'dwell'>('occupancy');
   const [zoneScope, setZoneScope] = useState<'All' | 'Receiving' | 'Storage' | 'Dispatch'>('All');
   const [movementTab, setMovementTab] = useState<'table' | 'trend'>('table');
+  const [operatorViewOpen, setOperatorViewOpen] = useState<boolean>(() => isOperatorUser(user));
+  const [ackingAlertUid, setAckingAlertUid] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
+  const canActionAlerts = hasPermission(user, 'write:anomalies');
+  const showManagerKpis = isManagerOrAdmin(user);
+  const isOperator = isOperatorUser(user);
+
+  const activeAlertsList = useMemo(
+    () => (data?.alerts || []).filter((a) => !a.status || a.status === 'Active'),
+    [data?.alerts]
+  );
+
+  const handleQuickAcknowledge = async (alertUid: string) => {
+    setAckingAlertUid(alertUid);
     try {
-      const res = await apiFetch<OverviewResponse>('/api/overview');
-      setData(res);
-      setError('');
+      await apiFetch(`/api/alerts/${alertUid}/action`, {
+        method: 'POST',
+        body: JSON.stringify({ action: 'acknowledge' }),
+      });
+      notify('success', 'Alert acknowledged');
+      triggerRefresh();
+      await reload();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load warehouse dashboard data');
+      notify('error', err instanceof Error ? err.message : 'Unable to acknowledge alert');
     } finally {
-      setLoading(false);
+      setAckingAlertUid(null);
     }
-  }, []);
-
-  useEffect(() => {
-    setLoading(true);
-    load();
-  }, [dataMode, load]);
-
-  useEffect(() => {
-    if (refreshTick > 0) load();
-  }, [refreshTick, load]);
-
-  useEffect(() => {
-    if (!error) return;
-    const timer = setTimeout(() => {
-      load();
-    }, 3000);
-    return () => clearTimeout(timer);
-  }, [error, load]);
+  };
 
   if (loading && !data) {
     return (
@@ -199,10 +256,7 @@ export const OverviewPage: React.FC = () => {
         </div>
         <button
           type="button"
-          onClick={() => {
-            setLoading(true);
-            load();
-          }}
+          onClick={() => void reload()}
           className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#EA580C] hover:bg-[#C2410C] rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C] focus-visible:ring-offset-2"
         >
           <RefreshCw className="w-3.5 h-3.5" /> Retry
@@ -212,7 +266,8 @@ export const OverviewPage: React.FC = () => {
   }
 
   const k = data.kpis;
-  const sysStatus = data.systemStatus || contextStatus;
+  const matchedContextStatus = contextStatus && contextStatus.data_mode === dataMode ? contextStatus : null;
+  const sysStatus = data.systemStatus || matchedContextStatus;
   const resolvedSystemState = sysStatus?.system_status || (dataMode === 'DEMO' ? 'SIMULATED' : 'OFFLINE');
   const observationCount = data.observationCount ?? sysStatus?.observation_count ?? 0;
   const hasTelemetry = observationCount > 0;
@@ -233,6 +288,8 @@ export const OverviewPage: React.FC = () => {
   const onboarding = data.onboarding;
   const markov = data.markovSummary;
   const nextSetupStep = onboarding?.steps.find((s) => !s.completed) || null;
+  const isFreshInstallation = Boolean(onboarding && !onboarding.all_completed && !hasTelemetry);
+  const setupExpanded = setupExpandedOverride !== null ? setupExpandedOverride : isFreshInstallation;
 
   const totalZoneOccupancy = (data.zoneDistribution || []).reduce((acc, z) => acc + z.count, 0);
   const hasZoneCoverage =
@@ -241,8 +298,8 @@ export const OverviewPage: React.FC = () => {
     (totalZoneOccupancy > 0 || (data.dataSufficiency?.assets_in_mapped_zones ?? 0) > 0);
   const hasMovements = data.recentActivity.length > 0;
 
-  const activeAlertsTotal = Math.max(data.alerts.length, openAlertsCount);
-  const highSeverityCount = data.alerts.filter(
+  const activeAlertsTotal = Math.max(activeAlertsList.length, openAlertsCount);
+  const highSeverityCount = activeAlertsList.filter(
     (al) => al.severity === 'High' || al.severity === 'Critical'
   ).length;
 
@@ -256,10 +313,11 @@ export const OverviewPage: React.FC = () => {
       : data.dwellByZone.filter((d) => d.zone === zoneScope);
 
   const stepTargetMap: Record<string, NavPageId> = {
-    'gateways': 'gateways',
+    gateways: 'gateways',
+    zones: 'zones',
     'live-tracking': 'live-tracking',
-    'assets': 'assets',
-    'explorer': 'explorer',
+    assets: 'assets',
+    explorer: 'explorer',
     'gateway-api': 'gateway-api',
   };
 
@@ -277,6 +335,8 @@ export const OverviewPage: React.FC = () => {
       detail:
         k.totalAssets === 0
           ? '0 assigned to beacons · Assign assets'
+          : !hasTelemetry
+          ? `${k.totalAssets} registered · Awaiting first scan`
           : `${k.activeAssets} active · ${k.inDispatch} in dispatch`,
       target: 'assets',
       icon: Package,
@@ -293,37 +353,153 @@ export const OverviewPage: React.FC = () => {
           : `${mappedGatewaysCount}/${totalGatewaysCount} mapped to zones`,
       target: 'gateways',
       icon: Router,
-      highlight: onlineGatewaysCount === 0 && totalGatewaysCount > 0 ? 'danger' : unmappedGatewaysCount > 0 ? 'warn' : 'neutral',
+      highlight:
+        onlineGatewaysCount === 0 && totalGatewaysCount > 0
+          ? 'danger'
+          : unmappedGatewaysCount > 0
+          ? 'warn'
+          : 'neutral',
     },
     {
       label: 'Open anomalies',
-      value: k.openAnomalies,
+      value: !hasTelemetry || !hasTrackedAssets ? '—' : k.openAnomalies,
       detail:
         !hasTelemetry || !hasTrackedAssets
-          ? 'Tracking coverage incomplete'
+          ? 'Withheld until telemetry & bound assets exist'
           : k.openAnomalies > 0
           ? `${data.workflowStats.anomalous} asset${data.workflowStats.anomalous === 1 ? '' : 's'} flagged · Review`
           : 'No anomalies in observed routes',
       target: 'anomalies',
       icon: ShieldAlert,
-      highlight: k.openAnomalies > 0 ? 'danger' : 'neutral',
+      highlight: hasTelemetry && k.openAnomalies > 0 ? 'danger' : 'neutral',
     },
     {
       label: 'Active alerts',
-      value: activeAlertsTotal,
+      value: !hasTelemetry && activeAlertsTotal === 0 ? '—' : activeAlertsTotal,
       detail:
         activeAlertsTotal > 0
           ? highSeverityCount > 0
             ? `${highSeverityCount} high severity · Inspect queue`
             : 'Open operational alerts · View all'
-          : !hasTelemetry || !hasTrackedAssets
-          ? 'No alerts generated yet'
+          : !hasTelemetry
+          ? 'Awaiting telemetry observations'
           : 'No active alerts',
       target: 'notifications',
       icon: AlertTriangle,
       highlight: highSeverityCount > 0 ? 'danger' : activeAlertsTotal > 0 ? 'warn' : 'neutral',
     },
   ];
+
+  const renderCommissioningSection = () => {
+    if (!onboarding) return null;
+    return (
+      <section
+        aria-labelledby="warehouse-setup-heading"
+        className={`app-panel overflow-hidden ${isFreshInstallation ? 'ring-1 ring-[#FDBA74]' : ''}`}
+      >
+        <div className="px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 min-w-0">
+            <div className="inline-flex items-center gap-2">
+              <ListChecks className="w-4 h-4 text-[#EA580C] shrink-0" aria-hidden="true" />
+              <h2 id="warehouse-setup-heading" className="text-sm font-semibold text-slate-900">
+                {isFreshInstallation ? 'Commissioning checklist — start here' : 'Warehouse setup'}
+              </h2>
+            </div>
+            <span className="text-xs font-mono tabular-nums text-slate-600">
+              {onboarding.completed_count}/{onboarding.total_steps} complete
+            </span>
+            <div aria-hidden="true" className="w-20 sm:w-24 h-1.5 bg-[#FFEDD5] rounded-full overflow-hidden">
+              <div
+                className="h-full bg-[#EA580C] rounded-full transition-all duration-300"
+                style={{
+                  width: `${Math.round(
+                    (onboarding.completed_count / Math.max(1, onboarding.total_steps)) * 100
+                  )}%`,
+                }}
+              />
+            </div>
+            {!nextSetupStep && (
+              <span className="text-xs text-emerald-700 font-medium">All commissioning steps complete</span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto sm:justify-end">
+            {nextSetupStep && (
+              <button
+                type="button"
+                onClick={() => setActivePage(stepTargetMap[nextSetupStep.target_page] || 'gateways')}
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-2 text-xs font-semibold text-white bg-[#EA580C] hover:bg-[#C2410C] rounded-lg transition-colors text-left leading-snug focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+              >
+                <span>Start Step {nextSetupStep.step}: {nextSetupStep.title.replace(/^\d+\.\s*/, '')}</span>
+                <ArrowUpRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              </button>
+            )}
+            <button
+              type="button"
+              aria-expanded={setupExpanded}
+              aria-controls="warehouse-setup-steps"
+              onClick={() => setSetupExpandedOverride(!setupExpanded)}
+              className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-2 text-xs font-medium text-slate-700 bg-[#FFF7ED] hover:text-slate-900 hover:bg-[#FFEDD5] rounded-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+            >
+              <span>{setupExpanded ? 'Hide steps' : 'Show steps'}</span>
+              {setupExpanded ? <ChevronUp className="w-3.5 h-3.5 shrink-0" /> : <ChevronDown className="w-3.5 h-3.5 shrink-0" />}
+            </button>
+          </div>
+        </div>
+
+        {isFreshInstallation && (
+          <div className="px-4 py-2 bg-[#FFF7ED] border-t border-[#FED7AA] text-xs text-slate-700">
+            Telemetry-dependent KPIs, dwell charts, and compliance conclusions are withheld until your first BLE observations are captured.
+          </div>
+        )}
+
+        {setupExpanded && (
+          <div id="warehouse-setup-steps" className="border-t border-[#E1E6EF] divide-y divide-[#F3F0FC]">
+            {onboarding.steps.map((st) => {
+              const page = stepTargetMap[st.target_page] || 'gateways';
+              const isFirstIncomplete = nextSetupStep?.key === st.key;
+              return (
+                <button
+                  key={st.key}
+                  type="button"
+                  onClick={() => setActivePage(page)}
+                  className={`w-full text-left px-4 py-3 min-h-[44px] transition-colors flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 sm:gap-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#EA580C] ${
+                    isFirstIncomplete ? 'bg-[#FFF7ED] border-l-4 border-l-[#EA580C]' : 'hover:bg-[#FFF7ED]'
+                  }`}
+                >
+                  <div className="flex items-start gap-3 min-w-0">
+                    {st.completed ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" aria-hidden="true" />
+                    ) : (
+                      <Circle
+                        className={`w-4 h-4 shrink-0 mt-0.5 ${isFirstIncomplete ? 'text-[#EA580C]' : 'text-slate-400'}`}
+                        aria-hidden="true"
+                      />
+                    )}
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-slate-900 flex flex-wrap items-center gap-2">
+                        <span>
+                          Step {st.step}: {st.title.replace(/^\d+\.\s*/, '')}
+                        </span>
+                        <span className="font-normal text-slate-500">
+                          ({st.completed ? 'Done' : isFirstIncomplete ? 'Next step' : 'Pending'})
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">{st.description}</p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 min-w-0 max-w-full sm:shrink-0 pl-7 sm:pl-0">
+                    <span className="text-[11px] font-mono text-slate-500 break-words min-w-0">{st.detail}</span>
+                    <ArrowUpRight className="w-3.5 h-3.5 text-[#EA580C] shrink-0" aria-hidden="true" />
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </section>
+    );
+  };
 
   return (
     <div className="space-y-6 max-w-full">
@@ -335,11 +511,11 @@ export const OverviewPage: React.FC = () => {
         >
           <span className="flex items-center gap-2 min-w-0">
             <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
-            <span>API refresh failed ({error}). Displaying last received data.</span>
+            <span>API refresh failed ({error}). Displaying last confirmed records.</span>
           </span>
           <button
             type="button"
-            onClick={load}
+            onClick={() => void reload()}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 font-semibold text-amber-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
           >
             <RefreshCw className="w-3.5 h-3.5" /> Retry
@@ -347,7 +523,7 @@ export const OverviewPage: React.FC = () => {
         </div>
       )}
 
-      {/* Primary Page Heading + Single Primary Action + Source/Freshness Bar */}
+      {/* Primary Page Heading + Primary Action + Source/Freshness Bar */}
       <header className="space-y-2.5 border-b border-[var(--line-soft)] pb-5">
         <div className="flex flex-col items-start gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="space-y-1.5 min-w-0 flex-1">
@@ -381,25 +557,177 @@ export const OverviewPage: React.FC = () => {
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setActivePage('live-tracking')}
-            className="inline-flex items-center justify-center gap-2 min-h-[42px] px-4 py-2.5 text-sm font-semibold text-white bg-[#EA580C] hover:bg-[#C2410C] rounded-xl transition-colors whitespace-nowrap shrink-0 shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C] focus-visible:ring-offset-2"
-          >
-            <MapPin className="w-4 h-4 shrink-0" />
-            <span>Open live map</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setOperatorViewOpen((v) => !v)}
+              aria-pressed={operatorViewOpen}
+              className={`inline-flex items-center justify-center gap-1.5 min-h-[42px] px-3.5 py-2 text-xs font-semibold rounded-xl border transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C] ${
+                operatorViewOpen
+                  ? 'bg-[#FFF1E6] border-[#FDBA74] text-[#C2410C]'
+                  : 'bg-white border-[#E1E6EF] text-slate-700 hover:bg-[#F8F9FC]'
+              }`}
+            >
+              <ClipboardList className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>{operatorViewOpen ? 'Hide operator queue' : 'Operator tasks'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActivePage('live-tracking')}
+              className="inline-flex items-center justify-center gap-2 min-h-[42px] px-4 py-2.5 text-sm font-semibold text-white bg-[#EA580C] hover:bg-[#C2410C] rounded-xl transition-colors whitespace-nowrap shrink-0 shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C] focus-visible:ring-offset-2"
+            >
+              <MapPin className="w-4 h-4 shrink-0" />
+              <span>Open live map</span>
+            </button>
+          </div>
         </div>
 
         {sysStatus?.reason && resolvedSystemState !== 'LIVE' && resolvedSystemState !== 'SIMULATED' && (
-          <p className="text-xs text-slate-600 leading-relaxed break-words">
-            {sysStatus.reason}
-          </p>
+          <p className="text-xs text-slate-600 leading-relaxed break-words">{sysStatus.reason}</p>
         )}
       </header>
 
-      {/* Retained Demo Simulator Controls in DEMO mode (collapsed by default) */}
+      {/* Retained Demo Simulator Controls in DEMO mode */}
       {dataMode === 'DEMO' && <DemoControlPanel />}
+
+      {/* Fresh Installation: Commissioning Checklist placed ABOVE KPIs and expanded on first incomplete step */}
+      {isFreshInstallation && renderCommissioningSection()}
+
+      {/* Mobile-First Operator Task View (default open for Operator role, toggleable for all floor roles) */}
+      {(operatorViewOpen || isOperator) && (
+        <section
+          aria-labelledby="operator-task-queue-heading"
+          className="app-panel p-4 sm:p-5 space-y-4 border-l-4 border-l-[#EA580C]"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 id="operator-task-queue-heading" className="font-display text-base font-semibold text-slate-900">
+                Operator Floor Task Queue
+              </h2>
+              <p className="text-xs text-slate-600">
+                Priority alerts, open route anomalies, and assets needing location verification ({dataMode === 'DEMO' ? 'Simulated' : 'Live'}).
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setActivePage('notifications')}
+                className="text-xs font-semibold text-[#EA580C] hover:underline rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+              >
+                All alerts →
+              </button>
+            </div>
+          </div>
+
+          {!hasTelemetry && activeAlertsList.length === 0 ? (
+            <div className="rounded-xl bg-[#FFF7ED] border border-[#FED7AA] p-4 text-xs text-slate-700">
+              No floor tasks pending yet — awaiting live BLE observations and gateway checks.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {/* Active Alerts needing acknowledgement */}
+              <div className="space-y-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                  Active Alerts ({activeAlertsList.length})
+                </h3>
+                {activeAlertsList.length === 0 ? (
+                  <div className="rounded-xl border border-slate-200 p-3 text-xs text-slate-500">
+                    No active alerts awaiting acknowledgement.
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {activeAlertsList.slice(0, 4).map((al) => (
+                      <div
+                        key={al.alert_uid}
+                        className="rounded-xl border border-[#E1E6EF] bg-white p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <SeverityBadge severity={al.severity} compact />
+                            <span className="text-xs font-semibold text-slate-900 truncate">{al.title}</span>
+                          </div>
+                          <p className="text-xs text-slate-600 line-clamp-2">{al.message}</p>
+                        </div>
+                        {canActionAlerts && (
+                          <button
+                            type="button"
+                            disabled={ackingAlertUid === al.alert_uid}
+                            onClick={() => void handleQuickAcknowledge(al.alert_uid)}
+                            className="inline-flex items-center justify-center gap-1 min-h-[38px] px-3 py-1.5 text-xs font-semibold text-white bg-[#EA580C] hover:bg-[#C2410C] disabled:opacity-60 rounded-lg shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+                          >
+                            <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>{ackingAlertUid === al.alert_uid ? 'Saving...' : 'Acknowledge'}</span>
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Assets Needing Location Check / Flagged */}
+              <div className="space-y-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                  Assets Needing Verification ({data.assetsNeedingCheck?.length || 0})
+                </h3>
+                {!data.assetsNeedingCheck || data.assetsNeedingCheck.length === 0 ? (
+                  <div className="rounded-xl border border-slate-200 p-3 text-xs text-slate-500">
+                    {hasTelemetry
+                      ? 'All observed assets currently have normal route status and sufficient confidence.'
+                      : 'No observed assets to verify yet.'}
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {data.assetsNeedingCheck.slice(0, 4).map((asset) => (
+                      <div
+                        key={asset.asset_id}
+                        className="rounded-xl border border-[#E1E6EF] bg-white p-3 flex flex-wrap items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedAssetId(asset.asset_id);
+                                setActivePage('assets');
+                              }}
+                              className="text-xs font-mono font-semibold text-[#EA580C] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C] rounded"
+                            >
+                              {asset.asset_id}
+                            </button>
+                            <span className="text-xs text-slate-700 truncate">{asset.current_zone_name}</span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <ConfidenceBadge
+                              category={asset.confidence_category}
+                              score={asset.zone_confidence}
+                              uncertaintyReason={asset.uncertainty_reason}
+                              compact
+                            />
+                            {asset.anomaly_status !== 'Normal' && (
+                              <SeverityBadge
+                                severity={asset.anomaly_status === 'Critical' || asset.anomaly_status === 'Anomaly' ? 'High' : 'Medium'}
+                                compact
+                              />
+                            )}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setActivePage('live-tracking')}
+                          className="inline-flex items-center gap-1 min-h-[36px] px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-[#F4F6FA] hover:bg-[#ECEEF4] rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+                        >
+                          Locate <ArrowUpRight className="w-3 h-3" aria-hidden="true" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Compact Row of 4 Actionable Metrics */}
       <section aria-label="Key operational metrics">
@@ -423,7 +751,12 @@ export const OverviewPage: React.FC = () => {
                   <span className="text-xs font-semibold text-slate-700 group-hover:text-orange-900 sm:text-sm">
                     {metric.label}
                   </span>
-                  <span className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg bg-orange-50 text-orange-800 sm:size-8" aria-hidden="true"><Icon className="size-3.5 sm:size-4" /></span>
+                  <span
+                    className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg bg-orange-50 text-orange-800 sm:size-8"
+                    aria-hidden="true"
+                  >
+                    <Icon className="size-3.5 sm:size-4" />
+                  </span>
                 </div>
                 <div className={`font-display text-[25px] font-bold tabular-nums leading-none sm:text-[30px] ${valueTone}`}>
                   {metric.value}
@@ -438,383 +771,358 @@ export const OverviewPage: React.FC = () => {
         </div>
       </section>
 
-      {/* Compact Warehouse Setup Disclosure (immediately after metric cards) */}
-      {onboarding && (
-        <section
-          aria-labelledby="warehouse-setup-heading"
-          className="app-panel overflow-hidden"
-        >
-          <div className="px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 min-w-0">
-              <div className="inline-flex items-center gap-2">
-                <ListChecks className="w-4 h-4 text-[#EA580C] shrink-0" aria-hidden="true" />
-                <h2 id="warehouse-setup-heading" className="text-sm font-semibold text-slate-900">
-                  Warehouse setup
-                </h2>
+      {/* Warehouse Manager & Administrator Operations KPIs (surfaced via existing RBAC when telemetry exists) */}
+      {showManagerKpis && data.managerKpis && hasTelemetry && (
+        <section aria-labelledby="manager-kpis-heading" className="app-panel p-4 sm:p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <TrendingUp className="w-4 h-4 text-[#EA580C]" aria-hidden="true" />
+              <h2 id="manager-kpis-heading" className="font-display text-sm font-semibold text-slate-900">
+                Shift &amp; SLA Management KPIs
+              </h2>
+              <span className="text-[11px] font-medium text-slate-500">({user?.role_name})</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActivePage('forecast-performance')}
+              className="text-xs font-semibold text-[#EA580C] hover:underline rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+            >
+              Forecast Performance →
+            </button>
+          </div>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+            <div className="rounded-xl border border-[#E1E6EF] bg-[#F8FAFC] p-3">
+              <div className="text-slate-500">At Dispatch / In-Flight</div>
+              <div className="font-mono text-base font-bold tabular-nums text-slate-900 mt-1">
+                {data.managerKpis.throughputCompleted} / {data.managerKpis.inFlightAssets}
               </div>
-              <span className="text-xs font-mono tabular-nums text-slate-600">
-                {onboarding.completed_count}/{onboarding.total_steps} complete
-              </span>
+              <div className="text-[11px] text-slate-500 mt-0.5">Observed workflow progress</div>
+            </div>
+            <div className="rounded-xl border border-[#E1E6EF] bg-[#F8FAFC] p-3">
+              <div className="text-slate-500">SLA At-Risk Assets</div>
               <div
-                aria-hidden="true"
-                className="w-20 sm:w-24 h-1.5 bg-[#FFEDD5] rounded-full overflow-hidden"
+                className={`font-mono text-base font-bold tabular-nums mt-1 ${
+                  data.managerKpis.slaAtRiskCount > 0 ? 'text-amber-800' : 'text-slate-900'
+                }`}
               >
-                <div
-                  className="h-full bg-[#EA580C] rounded-full transition-all duration-300"
-                  style={{
-                    width: `${Math.round(
-                      (onboarding.completed_count / Math.max(1, onboarding.total_steps)) * 100
-                    )}%`,
-                  }}
-                />
+                {data.managerKpis.slaAtRiskCount}
               </div>
-              {!nextSetupStep && (
-                <span className="text-xs text-emerald-700 font-medium">All commissioning steps complete</span>
-              )}
+              <div className="text-[11px] text-slate-500 mt-0.5">High delay risk or SLA warning</div>
+            </div>
+            <div className="rounded-xl border border-[#E1E6EF] bg-[#F8FAFC] p-3">
+              <div className="text-slate-500">Anomaly Resolution Rate</div>
+              <div className="font-mono text-base font-bold tabular-nums text-slate-900 mt-1">
+                {data.managerKpis.anomalyResolutionRatePct !== null
+                  ? `${data.managerKpis.anomalyResolutionRatePct}%`
+                  : 'Unavailable'}
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5">
+                {data.managerKpis.totalAnomaliesCount > 0
+                  ? `${data.managerKpis.resolvedAnomaliesCount}/${data.managerKpis.totalAnomaliesCount} closed`
+                  : 'No anomalies recorded yet'}
+              </div>
+            </div>
+            <div className="rounded-xl border border-[#E1E6EF] bg-[#F8FAFC] p-3">
+              <div className="text-slate-500">Fresh Gateway Coverage</div>
+              <div className="font-mono text-base font-bold tabular-nums text-slate-900 mt-1">
+                {data.managerKpis.gatewayAvailabilityPct !== null
+                  ? `${data.managerKpis.gatewayAvailabilityPct}%`
+                  : 'Unavailable'}
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5">
+                {data.managerKpis.freshGateways}/{data.managerKpis.totalGateways} gateways streaming fresh packets
+              </div>
+            </div>
+          </div>
+          <AnalyticsProvenanceBar meta={data.analyticsMeta?.overall} label="Shift KPI basis" />
+        </section>
+      )}
+
+      {/* Completed / Active Installation: Compact Warehouse Setup Disclosure below KPIs */}
+      {!isFreshInstallation && renderCommissioningSection()}
+
+      {/* Zone Occupancy & Workflow Activity */}
+      <section aria-labelledby="zone-workflow-heading" className="app-panel overflow-hidden divide-y divide-[#E1E6EF]">
+        {/* Sub-section 1: Zone Occupancy & Dwell */}
+        <div className="p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 id="zone-workflow-heading" className="font-display text-base font-semibold text-slate-900">
+                Zone occupancy &amp; dwell
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {hasZoneCoverage
+                  ? `${k.totalAssets} tracked asset${k.totalAssets === 1 ? '' : 's'} across mapped zones`
+                  : 'Requires mapped gateways and beacon-bound assets'}
+              </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto sm:justify-end">
-              {nextSetupStep && (
+            {hasZoneCoverage && (
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <select
+                    aria-label="Zone chart metric"
+                    value={chartTab}
+                    onChange={(e) => setChartTab(e.target.value === 'dwell' ? 'dwell' : 'occupancy')}
+                    className="appearance-none text-xs font-semibold text-slate-700 bg-[#F4F6FA] hover:bg-[#ECEEF4] border border-[#E1E6EF] rounded-lg pl-2.5 pr-7 py-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+                  >
+                    <option value="occupancy">Occupancy</option>
+                    <option value="dwell">Dwell vs target</option>
+                  </select>
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-500 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" aria-hidden="true" />
+                </div>
+                <div className="relative">
+                  <select
+                    aria-label="Filter by zone"
+                    value={zoneScope}
+                    onChange={(e) => setZoneScope(e.target.value as 'All' | 'Receiving' | 'Storage' | 'Dispatch')}
+                    className="appearance-none text-xs font-semibold text-slate-700 bg-white hover:bg-[#F8F9FC] border border-[#E1E6EF] rounded-lg pl-2.5 pr-7 py-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+                  >
+                    <option value="All">All zones</option>
+                    <option value="Receiving">Receiving</option>
+                    <option value="Storage">Storage</option>
+                    <option value="Dispatch">Dispatch</option>
+                  </select>
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-500 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" aria-hidden="true" />
+                </div>
+              </div>
+            )}
+          </div>
+
+          <AnalyticsProvenanceBar meta={data.analyticsMeta?.dwell} label="Dwell & occupancy source" />
+
+          {!hasZoneCoverage ? (
+            <div className="py-5 px-4 rounded-xl bg-[#FFF7ED] border border-[#E1E6EF] space-y-3">
+              <div className="flex items-start gap-3">
+                <Radio className="w-5 h-5 text-[#EA580C] shrink-0 mt-0.5" aria-hidden="true" />
+                <div className="space-y-1 min-w-0">
+                  <h3 className="text-sm font-semibold text-slate-900">
+                    Zone tracking and workflow coverage unavailable
+                  </h3>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    {hasTelemetry && !hasTrackedAssets
+                      ? `${observationCount} raw BLE packet${observationCount === 1 ? ' is' : 's are'} arriving from gateways, but 0 assets are registered or assigned to beacons. Raw BLE packets alone do not establish asset tracking or workflow coverage.`
+                      : hasTelemetry && mappedGatewaysCount === 0
+                      ? `${observationCount} raw BLE packet${observationCount === 1 ? '' : 's'} received, but ${unmappedGatewaysCount > 0 ? `${unmappedGatewaysCount} gateway(s) are unmapped` : 'no gateways are mapped to zones'}. Map gateways to warehouse zones to measure occupancy.`
+                      : hasTrackedAssets && !hasTelemetry
+                      ? `${k.totalAssets} asset${k.totalAssets === 1 ? ' is' : 's are'} registered (${boundAssetsCount} bound to beacons), but no BLE telemetry observations have arrived yet.`
+                      : 'Connect a BLE gateway, map antennas to zones, and assign beacons to tracked assets to populate zone occupancy.'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
                 <button
                   type="button"
-                  onClick={() => setActivePage(stepTargetMap[nextSetupStep.target_page] || 'gateways')}
-                  className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-2 text-xs font-semibold text-[#EA580C] bg-[#FFF1E6] hover:bg-[#FFEDD5] rounded-lg transition-colors text-left leading-snug focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+                  onClick={() => setActivePage('gateways')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#EA580C] hover:bg-[#C2410C] rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
                 >
-                  <span>Next: {nextSetupStep.title}</span>
-                  <ArrowUpRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  Map gateways to zones
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setActivePage('assets')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-[#FED7AA] hover:bg-[#FFF1E6] rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+                >
+                  Assign assets &amp; beacons
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActivePage('zones')}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#EA580C] hover:underline rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+                >
+                  Manage zones
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              {chartTab === 'occupancy' ? (
+                <InteractiveBarChart
+                  height={175}
+                  data={scopedZoneDist.map((z) => ({
+                    label: z.name,
+                    value: z.count,
+                    color: z.name === 'Dispatch' ? '#28796e' : z.name === 'Storage' ? '#ea580c' : '#47668a',
+                  }))}
+                  primaryLabel="Assets"
+                />
+              ) : (
+                <InteractiveBarChart
+                  height={175}
+                  data={scopedDwell.map((d) => ({
+                    label: d.zone,
+                    value: d.avgDwellSec,
+                    secondaryValue: d.expectedDwellSec,
+                    color: d.avgDwellSec > d.expectedDwellSec ? '#d97706' : '#EA580C',
+                  }))}
+                  unit="s"
+                  primaryLabel="Avg Dwell"
+                  secondaryLabel="Expected"
+                />
+              )}
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-[#F3F0FC] text-xs">
+                <div>
+                  <div className="text-slate-500">Avg dwell</div>
+                  <div className="font-mono font-semibold tabular-nums text-slate-900 mt-0.5">
+                    {formatDuration(k.avgDwellSec)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-slate-500">In progress</div>
+                  <div className="font-mono font-semibold tabular-nums text-slate-900 mt-0.5">
+                    {data.workflowStats.inProgress}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-slate-500">At dispatch</div>
+                  <div className="font-mono font-semibold tabular-nums text-slate-900 mt-0.5">
+                    {data.workflowStats.completed}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-slate-500">Delayed</div>
+                  <div className="font-mono font-semibold tabular-nums text-slate-900 mt-0.5">
+                    {k.delayedAssets}
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+
+        {/* Sub-section 2: Workflow & Movement Activity */}
+        <div className="p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="font-display text-sm font-semibold text-slate-900">
+              Recent workflow movements
+            </h3>
+            <div className="flex items-center gap-2">
+              {hasMovements && (
+                <div className="relative">
+                  <select
+                    aria-label="Movement view"
+                    value={movementTab}
+                    onChange={(e) => setMovementTab(e.target.value === 'trend' ? 'trend' : 'table')}
+                    className="appearance-none text-xs font-semibold text-slate-700 bg-[#F4F6FA] hover:bg-[#ECEEF4] border border-[#E1E6EF] rounded-lg pl-2.5 pr-7 py-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+                  >
+                    <option value="table">Movements</option>
+                    <option value="trend">Confidence trend</option>
+                  </select>
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-500 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" aria-hidden="true" />
+                </div>
               )}
               <button
                 type="button"
-                aria-expanded={setupExpanded}
-                aria-controls="warehouse-setup-steps"
-                onClick={() => setSetupExpanded((prev) => !prev)}
-                className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-2 text-xs font-medium text-slate-700 bg-[#FFF7ED] hover:text-slate-900 hover:bg-[#FFEDD5] rounded-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+                onClick={() => setActivePage('events')}
+                className="text-xs font-medium text-[#EA580C] hover:underline whitespace-nowrap rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
               >
-                <span>{setupExpanded ? 'Hide steps' : 'Show steps'}</span>
-                {setupExpanded ? <ChevronUp className="w-3.5 h-3.5 shrink-0" /> : <ChevronDown className="w-3.5 h-3.5 shrink-0" />}
+                All history →
               </button>
             </div>
           </div>
 
-          {setupExpanded && (
-            <div
-              id="warehouse-setup-steps"
-              className="border-t border-[#E1E6EF] divide-y divide-[#F3F0FC]"
-            >
-              {onboarding.steps.map((st) => {
-                const page = stepTargetMap[st.target_page] || 'gateways';
-                return (
-                  <button
-                    key={st.key}
-                    type="button"
-                    onClick={() => setActivePage(page)}
-                    className="w-full text-left px-4 py-3 min-h-[44px] hover:bg-[#FFF7ED] transition-colors flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 sm:gap-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#EA580C]"
-                  >
-                    <div className="flex items-start gap-3 min-w-0">
-                      {st.completed ? (
-                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" aria-hidden="true" />
-                      ) : (
-                        <Circle className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" aria-hidden="true" />
-                      )}
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold text-slate-900">
-                          Step {st.step}: {st.title}{' '}
-                          <span className="font-normal text-slate-500">
-                            ({st.completed ? 'Done' : 'Pending'})
-                          </span>
-                        </div>
-                        <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">{st.description}</p>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2 min-w-0 max-w-full sm:shrink-0 pl-7 sm:pl-0">
-                      <span className="text-[11px] font-mono text-slate-500 break-words min-w-0">{st.detail}</span>
-                      <ArrowUpRight className="w-3.5 h-3.5 text-[#EA580C] shrink-0" aria-hidden="true" />
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </section>
-      )}
+          <AnalyticsProvenanceBar
+            meta={movementTab === 'trend' ? data.analyticsMeta?.confidenceTrend : data.analyticsMeta?.movements}
+            label={movementTab === 'trend' ? 'Confidence trend' : 'Movements'}
+          />
 
-      {/* Zone Occupancy & Workflow Activity */}
-      <section
-        aria-labelledby="zone-workflow-heading"
-        className="app-panel overflow-hidden divide-y divide-[#E1E6EF]"
-      >
-          {/* Sub-section 1: Zone Occupancy & Dwell */}
-          <div className="p-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 id="zone-workflow-heading" className="font-display text-base font-semibold text-slate-900">
-                  Zone occupancy &amp; dwell
-                </h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  {hasZoneCoverage
-                    ? `${k.totalAssets} tracked asset${k.totalAssets === 1 ? '' : 's'} across mapped zones`
-                    : 'Requires mapped gateways and beacon-bound assets'}
-                </p>
-              </div>
-
-              {hasZoneCoverage && (
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="relative">
-                    <select
-                      aria-label="Zone chart metric"
-                      value={chartTab}
-                      onChange={(e) => setChartTab(e.target.value === 'dwell' ? 'dwell' : 'occupancy')}
-                      className="appearance-none text-xs font-semibold text-slate-700 bg-[#F4F6FA] hover:bg-[#ECEEF4] border border-[#E1E6EF] rounded-lg pl-2.5 pr-7 py-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
-                    >
-                      <option value="occupancy">Occupancy</option>
-                      <option value="dwell">Dwell vs target</option>
-                    </select>
-                    <ChevronDown className="w-3.5 h-3.5 text-slate-500 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" aria-hidden="true" />
-                  </div>
-                  <div className="relative">
-                    <select
-                      aria-label="Filter by zone"
-                      value={zoneScope}
-                      onChange={(e) => setZoneScope(e.target.value as 'All' | 'Receiving' | 'Storage' | 'Dispatch')}
-                      className="appearance-none text-xs font-semibold text-slate-700 bg-white hover:bg-[#F8F9FC] border border-[#E1E6EF] rounded-lg pl-2.5 pr-7 py-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
-                    >
-                      <option value="All">All zones</option>
-                      <option value="Receiving">Receiving</option>
-                      <option value="Storage">Storage</option>
-                      <option value="Dispatch">Dispatch</option>
-                    </select>
-                    <ChevronDown className="w-3.5 h-3.5 text-slate-500 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" aria-hidden="true" />
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {!hasZoneCoverage ? (
-              <div className="py-5 px-4 rounded-xl bg-[#FFF7ED] border border-[#E1E6EF] space-y-3">
-                <div className="flex items-start gap-3">
-                  <Radio className="w-5 h-5 text-[#EA580C] shrink-0 mt-0.5" aria-hidden="true" />
-                  <div className="space-y-1 min-w-0">
-                    <h3 className="text-sm font-semibold text-slate-900">
-                      Zone tracking and workflow coverage unavailable
-                    </h3>
-                    <p className="text-xs text-slate-600 leading-relaxed">
-                      {hasTelemetry && !hasTrackedAssets
-                        ? `${observationCount} raw BLE packet${observationCount === 1 ? ' is' : 's are'} arriving from gateways, but 0 assets are registered or assigned to beacons. Raw BLE packets alone do not establish asset tracking or workflow coverage.`
-                        : hasTelemetry && mappedGatewaysCount === 0
-                        ? `${observationCount} raw BLE packet${observationCount === 1 ? '' : 's'} received, but ${unmappedGatewaysCount > 0 ? `${unmappedGatewaysCount} gateway(s) are unmapped` : 'no gateways are mapped to zones'}. Map gateways to warehouse zones to measure occupancy.`
-                        : hasTrackedAssets && !hasTelemetry
-                        ? `${k.totalAssets} asset${k.totalAssets === 1 ? ' is' : 's are'} registered (${boundAssetsCount} bound to beacons), but no BLE telemetry observations have arrived yet.`
-                        : 'Connect a BLE gateway, map antennas to zones, and assign beacons to tracked assets to populate zone occupancy.'}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2 pt-1">
+          {!hasMovements ? (
+            <div className="py-6 px-4 rounded-xl bg-[#FFF7ED] border border-[#E1E6EF] flex flex-wrap items-center justify-between gap-3 text-xs">
+              <span className="text-slate-600">
+                {hasTelemetry && !hasTrackedAssets
+                  ? 'No workflow movement events recorded — raw BLE packets cannot be attributed to routes until beacons are bound to assets.'
+                  : `No movement observations recorded yet in ${dataMode === 'DEMO' ? 'Demo (Simulated)' : 'Live'} mode.`}
+              </span>
+              <div className="flex items-center gap-3 shrink-0">
+                {!hasTrackedAssets && (
                   <button
                     type="button"
-                    onClick={() => setActivePage('gateways')}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#EA580C] hover:bg-[#C2410C] rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+                    onClick={() => setActivePage('beacons')}
+                    className="font-semibold text-[#EA580C] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C] rounded"
                   >
-                    Map gateways to zones
+                    Assign beacons →
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setActivePage('assets')}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-[#FED7AA] hover:bg-[#FFF1E6] rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
-                  >
-                    Assign assets &amp; beacons
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActivePage('zones')}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#EA580C] hover:underline rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
-                  >
-                    Manage zones
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <>
-                {chartTab === 'occupancy' ? (
-                  <InteractiveBarChart
-                    height={175}
-                    data={scopedZoneDist.map((z) => ({
-                      label: z.name,
-                      value: z.count,
-                      color: z.name === 'Dispatch' ? '#28796e' : z.name === 'Storage' ? '#ea580c' : '#47668a',
-                    }))}
-                    primaryLabel="Assets"
-                  />
-                ) : (
-                  <InteractiveBarChart
-                    height={175}
-                    data={scopedDwell.map((d) => ({
-                      label: d.zone,
-                      value: d.avgDwellSec,
-                      secondaryValue: d.expectedDwellSec,
-                      color: d.avgDwellSec > d.expectedDwellSec ? '#d97706' : '#EA580C',
-                    }))}
-                    unit="s"
-                    primaryLabel="Avg Dwell"
-                    secondaryLabel="Expected"
-                  />
-                )}
-
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-[#F3F0FC] text-xs">
-                  <div>
-                    <div className="text-slate-500">Avg dwell</div>
-                    <div className="font-mono font-semibold tabular-nums text-slate-900 mt-0.5">
-                      {formatDuration(k.avgDwellSec)}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-slate-500">In progress</div>
-                    <div className="font-mono font-semibold tabular-nums text-slate-900 mt-0.5">
-                      {data.workflowStats.inProgress}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-slate-500">At dispatch</div>
-                    <div className="font-mono font-semibold tabular-nums text-slate-900 mt-0.5">
-                      {data.workflowStats.completed}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-slate-500">Delayed</div>
-                    <div className="font-mono font-semibold tabular-nums text-slate-900 mt-0.5">
-                      {k.delayedAssets}
-                    </div>
-                  </div>
-                </div>
-              </>
-            )}
-          </div>
-
-          {/* Sub-section 2: Workflow & Movement Activity */}
-          <div className="p-5 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="font-display text-sm font-semibold text-slate-900">
-                Recent workflow movements
-              </h3>
-              <div className="flex items-center gap-2">
-                {hasMovements && (
-                  <div className="relative">
-                    <select
-                      aria-label="Movement view"
-                      value={movementTab}
-                      onChange={(e) => setMovementTab(e.target.value === 'trend' ? 'trend' : 'table')}
-                      className="appearance-none text-xs font-semibold text-slate-700 bg-[#F4F6FA] hover:bg-[#ECEEF4] border border-[#E1E6EF] rounded-lg pl-2.5 pr-7 py-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
-                    >
-                      <option value="table">Movements</option>
-                      <option value="trend">Confidence trend</option>
-                    </select>
-                    <ChevronDown className="w-3.5 h-3.5 text-slate-500 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" aria-hidden="true" />
-                  </div>
                 )}
                 <button
                   type="button"
-                  onClick={() => setActivePage('events')}
-                  className="text-xs font-medium text-[#EA580C] hover:underline whitespace-nowrap rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+                  onClick={() => setActivePage('workflows')}
+                  className="font-medium text-slate-700 hover:text-[#EA580C] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C] rounded"
                 >
-                  All history →
+                  View workflows
                 </button>
               </div>
             </div>
-
-            {!hasMovements ? (
-              <div className="py-6 px-4 rounded-xl bg-[#FFF7ED] border border-[#E1E6EF] flex flex-wrap items-center justify-between gap-3 text-xs">
-                <span className="text-slate-600">
-                  {hasTelemetry && !hasTrackedAssets
-                    ? 'No workflow movement events recorded — raw BLE packets cannot be attributed to routes until beacons are bound to assets.'
-                    : `No movement observations recorded yet in ${dataMode === 'DEMO' ? 'Demo (Simulated)' : 'Live'} mode.`}
-                </span>
-                <div className="flex items-center gap-3 shrink-0">
-                  {!hasTrackedAssets && (
-                    <button
-                      type="button"
-                      onClick={() => setActivePage('beacons')}
-                      className="font-semibold text-[#EA580C] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C] rounded"
-                    >
-                      Assign beacons →
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setActivePage('workflows')}
-                    className="font-medium text-slate-700 hover:text-[#EA580C] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C] rounded"
-                  >
-                    View workflows
-                  </button>
-                </div>
-              </div>
-            ) : movementTab === 'trend' ? (
-              <SmoothAreaChart
-                height={190}
-                unit="%"
-                data={data.recentActivity
-                  .slice(0, 14)
-                  .reverse()
-                  .map((ev) => ({
-                    label: `${ev.asset_id || ev.beacon_id} (${ev.estimated_zone_name || 'Zone'})`,
-                    value: Math.round(ev.zone_confidence * 100),
-                  }))}
-              />
-            ) : (
-              <div className="overflow-x-auto -mx-5 px-5">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="border-b border-[#E1E6EF] text-slate-500 font-medium">
-                      <th className="py-2 pr-3">Time</th>
-                      <th className="py-2 px-3">Asset</th>
-                      <th className="py-2 px-3">Zone</th>
-                      <th className="py-2 px-3">Movement</th>
-                      <th className="py-2 pl-3 text-right">Confidence</th>
+          ) : movementTab === 'trend' ? (
+            <SmoothAreaChart
+              height={190}
+              unit="%"
+              data={data.recentActivity
+                .slice(0, 14)
+                .reverse()
+                .map((ev) => ({
+                  label: `${ev.asset_id || ev.beacon_id} (${ev.estimated_zone_name || 'Zone'})`,
+                  value: Math.round(ev.zone_confidence * 100),
+                }))}
+            />
+          ) : (
+            <div className="overflow-x-auto -mx-5 px-5">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-[#E1E6EF] text-slate-500 font-medium">
+                    <th className="py-2 pr-3">Time</th>
+                    <th className="py-2 px-3">Asset</th>
+                    <th className="py-2 px-3">Zone</th>
+                    <th className="py-2 px-3">Movement</th>
+                    <th className="py-2 pl-3 text-right">Confidence</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#F3E8DD]">
+                  {data.recentActivity.slice(0, 6).map((ev) => (
+                    <tr key={ev.event_uid} className="hover:bg-[#FFF7ED]">
+                      <td className="py-2.5 pr-3 font-mono tabular-nums text-slate-500 whitespace-nowrap">
+                        {formatLocalTime(ev.ts_utc)}
+                      </td>
+                      <td className="py-2.5 px-3 font-mono font-semibold text-[#EA580C] whitespace-nowrap">
+                        {ev.asset_id ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedAssetId(ev.asset_id);
+                              setActivePage('assets');
+                            }}
+                            className="hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C] rounded"
+                          >
+                            {ev.asset_id}
+                          </button>
+                        ) : (
+                          ev.beacon_id
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 font-medium text-slate-900 whitespace-nowrap">
+                        {ev.estimated_zone_name || 'Unmapped'}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-700">{ev.transition_label}</td>
+                      <td className="py-2.5 pl-3 text-right whitespace-nowrap">
+                        <ConfidenceBadge
+                          category={ev.confidence_category}
+                          score={ev.zone_confidence}
+                          uncertaintyReason={ev.uncertainty_reason}
+                          compact
+                        />
+                      </td>
                     </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#F3E8DD]">
-                    {data.recentActivity.slice(0, 6).map((ev) => (
-                      <tr key={ev.event_uid} className="hover:bg-[#FFF7ED]">
-                        <td className="py-2.5 pr-3 font-mono tabular-nums text-slate-500 whitespace-nowrap">
-                          {formatLocalTime(ev.ts_utc)}
-                        </td>
-                        <td className="py-2.5 px-3 font-mono font-semibold text-[#EA580C] whitespace-nowrap">
-                          {ev.asset_id ? (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSelectedAssetId(ev.asset_id);
-                                setActivePage('assets');
-                              }}
-                              className="hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C] rounded"
-                            >
-                              {ev.asset_id}
-                            </button>
-                          ) : (
-                            ev.beacon_id
-                          )}
-                        </td>
-                        <td className="py-2.5 px-3 font-medium text-slate-900 whitespace-nowrap">
-                          {ev.estimated_zone_name || 'Unmapped'}
-                        </td>
-                        <td className="py-2.5 px-3 text-slate-700">{ev.transition_label}</td>
-                        <td className="py-2.5 pl-3 text-right font-mono tabular-nums font-semibold text-slate-900 whitespace-nowrap">
-                          {Math.round(ev.zone_confidence * 100)}%
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
       </section>
 
       {/* Secondary Diagnostics & Quick Navigation (Collapsed by Default) */}
-      <section
-        aria-labelledby="diagnostics-heading"
-        className="app-panel overflow-hidden"
-      >
+      <section aria-labelledby="diagnostics-heading" className="app-panel overflow-hidden">
         <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0 text-xs">
             <button
@@ -852,6 +1160,7 @@ export const OverviewPage: React.FC = () => {
             >
               <option value="">Quick jump...</option>
               <option value="anomalies">Workflow Analytics</option>
+              <option value="forecast-performance">Forecast Performance</option>
               <option value="events">Event History</option>
               <option value="explorer">Raw Telemetry</option>
               <option value="gateway-api">Gateway API</option>
@@ -865,16 +1174,16 @@ export const OverviewPage: React.FC = () => {
             id="secondary-diagnostics-panel"
             className="border-t border-[#E1E6EF] p-4 grid grid-cols-1 lg:grid-cols-3 gap-5 bg-[#FFF7ED]"
           >
-            {/* Markov Diagnostics Summary */}
+            {/* Route History Summary */}
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-xs font-semibold text-slate-900">Route History</h3>
                 <button
                   type="button"
-                  onClick={() => setActivePage('anomalies')}
+                  onClick={() => setActivePage('forecast-performance')}
                   className="text-xs font-semibold text-[#EA580C] hover:underline rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
                 >
-                  Open Workflow Analytics →
+                  Forecast Performance →
                 </button>
               </div>
               <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-xs pt-1">

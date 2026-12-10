@@ -1,5 +1,6 @@
 import { db } from './db.ts';
 import { createAlertWithCooldown, logGatewayEvent } from './analytics.ts';
+import { realtimeHub } from './realtime.ts';
 import type { DataMode } from '../types/index.ts';
 
 export type UnifiedSystemStatus = 'LIVE' | 'DEGRADED' | 'OFFLINE' | 'SIMULATED';
@@ -27,6 +28,7 @@ export interface SystemStatusSummary {
   gateway_offline_sec: number;
   total_gateways: number;
   online_gateways: number;
+  degraded_gateways: number;
   offline_gateways: number;
   fresh_data_gateways: number;
   observation_count: number;
@@ -73,15 +75,22 @@ function parseMs(iso: string | null | undefined): number {
 /**
  * Computes authoritative system/device telemetry status from actual gateway heartbeats
  * and observation freshness — never from static connection config alone.
+ *
+ * Truth table:
+ *  - DEMO mode => SIMULATED
+ *  - LIVE mode:
+ *      * 0 enabled gateways or 0 connected gateways => OFFLINE
+ *      * All enabled gateways connected AND each has a fresh observation => LIVE
+ *      * Otherwise (subset fresh, any degraded/stale/missing-data gateway, or any offline gateway while >=1 connected) => DEGRADED
  */
 export function getSystemStatusSummary(mode: DataMode, syncStaleGateways = true): SystemStatusSummary {
   const nowMs = Date.now();
   const staleThresholdSec = getSettingNumber('data.staleThresholdSec', 30);
   const gatewayOfflineSec = getSettingNumber('data.gatewayOfflineSec', 45);
 
-  const gwRows = db
+  const allGwRows = db
     .prepare(
-      `SELECT gateway_id, name, status, last_heartbeat_utc, last_data_utc, heartbeat_interval_ms, connection_error
+      `SELECT gateway_id, name, status, last_heartbeat_utc, last_data_utc, heartbeat_interval_ms, connection_error, protocol, http_endpoint
        FROM gateways WHERE data_mode = ? ORDER BY gateway_id ASC`
     )
     .all(mode) as Array<{
@@ -92,7 +101,11 @@ export function getSystemStatusSummary(mode: DataMode, syncStaleGateways = true)
     last_data_utc: string | null;
     heartbeat_interval_ms: number | null;
     connection_error: string | null;
+    protocol: string | null;
+    http_endpoint: string | null;
   }>;
+
+  const gwRows = allGwRows.filter((gw) => (gw.status || '').trim().toUpperCase() !== 'DISABLED');
 
   const nowUtc = new Date(nowMs).toISOString();
   const latestPacket = db.prepare(`SELECT ts_utc, received_at_utc FROM raw_ble_observations WHERE gateway_id = ? AND data_mode = ?
@@ -108,6 +121,7 @@ export function getSystemStatusSummary(mode: DataMode, syncStaleGateways = true)
 
   const details: GatewayConnectivityDetail[] = [];
   let onlineCount = 0;
+  let degradedCount = 0;
   let offlineCount = 0;
   let freshDataCount = 0;
   let maxHeartbeatMs = 0;
@@ -115,31 +129,43 @@ export function getSystemStatusSummary(mode: DataMode, syncStaleGateways = true)
 
   for (const gw of gwRows) {
     const hbMs = parseMs(gw.last_heartbeat_utc);
+    const gwDataMs = parseMs(gw.last_data_utc);
     const packet = latestPacket.get(gw.gateway_id, mode, nowUtc, nowUtc) as { ts_utc: string; received_at_utc: string } | undefined;
-    const dataMs = parseMs(packet?.ts_utc);
-    const receiptMs = parseMs(packet?.received_at_utc);
-    const latestGwMs = Math.max(hbMs <= nowMs ? hbMs : 0, receiptMs);
-    if (hbMs <= nowMs && hbMs > maxHeartbeatMs) maxHeartbeatMs = hbMs;
-    if (dataMs > maxDataMs) maxDataMs = dataMs;
+    const packetTsMs = parseMs(packet?.ts_utc);
+    const packetReceiptMs = parseMs(packet?.received_at_utc);
+    const validHbMs = hbMs > 0 && hbMs <= nowMs ? hbMs : 0;
+    const validGwDataMs = gwDataMs > 0 && gwDataMs <= nowMs ? gwDataMs : 0;
+    const latestGwMs = Math.max(validHbMs, validGwDataMs);
+    const effectiveDataMs =
+      packetTsMs > 0 ? (validGwDataMs > 0 ? Math.min(packetTsMs, validGwDataMs) : packetTsMs) : 0;
+    const effectiveReceiptMs =
+      packetReceiptMs > 0 ? (validGwDataMs > 0 ? Math.min(packetReceiptMs, validGwDataMs) : packetReceiptMs) : 0;
+    if (validHbMs > maxHeartbeatMs) maxHeartbeatMs = validHbMs;
+    if (effectiveDataMs > maxDataMs) maxDataMs = effectiveDataMs;
 
-    const gwOfflineWindowSec = Math.max(
-      gatewayOfflineSec,
-      gw.heartbeat_interval_ms ? Math.round((gw.heartbeat_interval_ms / 1000) * 3) : 0
-    );
+    const gwHeartbeatSec = gw.heartbeat_interval_ms ? Math.max(10, Math.round(gw.heartbeat_interval_ms / 1000)) : 0;
+    const gwOfflineWindowSec = Math.max(gatewayOfflineSec, gwHeartbeatSec * 3);
     const ageSec = latestGwMs > 0 ? Math.max(0, Math.round((nowMs - latestGwMs) / 1000)) : null;
-    const hasFreshPacket = dataMs > 0 && receiptMs > 0 && nowMs - dataMs <= staleThresholdSec * 1000 && nowMs - receiptMs <= staleThresholdSec * 1000;
-    const upper = (gw.status || '').toUpperCase();
+    const hasFreshPacket =
+      effectiveDataMs > 0 &&
+      effectiveReceiptMs > 0 &&
+      nowMs - effectiveDataMs <= staleThresholdSec * 1000 &&
+      nowMs - effectiveReceiptMs <= staleThresholdSec * 1000;
+    const upper = (gw.status || '').trim().toUpperCase();
 
     let effectiveStatus: 'Online' | 'Degraded' | 'Offline' = 'Offline';
+    let connectionError = gw.connection_error;
 
     if (mode === 'DEMO') {
-      if (upper === 'ONLINE') {
-        effectiveStatus = 'Online';
-      } else {
-        effectiveStatus = 'Offline';
-      }
+      effectiveStatus = upper === 'ONLINE' ? 'Online' : 'Offline';
     } else {
-      const explicitOffline = upper === 'OFFLINE' || upper === 'DISCONNECTED' || upper === 'ERROR' || upper === 'AUTH FAILED' || upper === 'UNKNOWN';
+      const explicitOffline =
+        upper === 'OFFLINE' ||
+        upper === 'DISCONNECTED' ||
+        upper === 'ERROR' ||
+        upper === 'AUTH FAILED' ||
+        upper === 'UNKNOWN' ||
+        upper === 'CONNECTING';
       if (!explicitOffline && upper === 'ONLINE') {
         if (ageSec !== null && ageSec <= gwOfflineWindowSec) {
           effectiveStatus = hasFreshPacket ? 'Online' : 'Degraded';
@@ -147,13 +173,18 @@ export function getSystemStatusSummary(mode: DataMode, syncStaleGateways = true)
           // Auto-transition expired ONLINE gateway to OFFLINE immediately on heartbeat loss
           effectiveStatus = 'Offline';
           if (syncStaleGateways) {
+            const pushHint =
+              gw.protocol === 'HTTP_REST' && !gw.http_endpoint
+                ? ` Send hardware POST packets to /api/live/gao/ingest/${gw.gateway_id} or /api/live/gao/heartbeat/${gw.gateway_id}.`
+                : '';
             const timeoutMsg =
               ageSec !== null
-                ? `Gateway heartbeat/data timed out (${ageSec}s > ${gwOfflineWindowSec}s threshold).`
+                ? `Gateway heartbeat/data timed out (${ageSec}s > ${gwOfflineWindowSec}s threshold).${pushHint}`
                 : 'Gateway marked Online without valid heartbeat timestamp.';
+            connectionError = timeoutMsg;
             db.prepare(
               "UPDATE gateways SET status = 'OFFLINE', last_error_utc = ?, connection_error = ? WHERE gateway_id = ? AND data_mode = 'LIVE'"
-            ).run(new Date(nowMs).toISOString(), timeoutMsg, gw.gateway_id);
+            ).run(nowUtc, timeoutMsg, gw.gateway_id);
             logGatewayEvent({
               gatewayId: gw.gateway_id,
               eventType: 'HEARTBEAT_TIMEOUT',
@@ -171,6 +202,7 @@ export function getSystemStatusSummary(mode: DataMode, syncStaleGateways = true)
               cooldownKey: `live_gw_offline:${gw.gateway_id}`,
               dataMode: 'LIVE',
             });
+            realtimeHub.broadcast('gateway:status', { gateway_id: gw.gateway_id, status: 'OFFLINE' }, 'LIVE');
           }
         }
       }
@@ -181,6 +213,7 @@ export function getSystemStatusSummary(mode: DataMode, syncStaleGateways = true)
       freshDataCount += 1;
     } else if (effectiveStatus === 'Degraded') {
       onlineCount += 1;
+      degradedCount += 1;
     } else {
       offlineCount += 1;
     }
@@ -193,7 +226,7 @@ export function getSystemStatusSummary(mode: DataMode, syncStaleGateways = true)
       last_heartbeat_utc: gw.last_heartbeat_utc,
       last_data_utc: packet?.ts_utc ?? null,
       age_sec: ageSec,
-      connection_error: gw.connection_error,
+      connection_error: connectionError,
     });
   }
 
@@ -214,6 +247,7 @@ export function getSystemStatusSummary(mode: DataMode, syncStaleGateways = true)
       gateway_offline_sec: gatewayOfflineSec,
       total_gateways: gwRows.length,
       online_gateways: onlineCount,
+      degraded_gateways: degradedCount,
       offline_gateways: offlineCount,
       fresh_data_gateways: freshDataCount,
       observation_count: obsStats?.total_obs ?? 0,
@@ -226,22 +260,28 @@ export function getSystemStatusSummary(mode: DataMode, syncStaleGateways = true)
 
   if (gwRows.length === 0) {
     systemStatus = 'OFFLINE';
-    reason = 'No BLE gateways configured or connected.';
+    reason = 'No enabled BLE gateways configured or connected.';
   } else if (onlineCount === 0) {
     systemStatus = 'OFFLINE';
-    reason = 'All configured BLE gateways are offline or disconnected.';
+    reason = 'All configured BLE gateways are offline or unavailable.';
   } else if (freshDataCount === 0 || dataFreshnessSec === null || dataFreshnessSec > staleThresholdSec) {
     systemStatus = 'DEGRADED';
     reason =
       (obsStats?.total_obs ?? 0) === 0
         ? 'Gateway connected, but zero live BLE observations have been received yet.'
-        : `A gateway is connected, but no online gateway has a qualifying BLE observation received within the last ${staleThresholdSec}s.`;
-  } else if (offlineCount > 0) {
+        : `Gateway connected, but no online gateway has a qualifying BLE observation received within the last ${staleThresholdSec}s.`;
+  } else if (freshDataCount < gwRows.length || degradedCount > 0 || offlineCount > 0) {
     systemStatus = 'DEGRADED';
-    reason = `${onlineCount}/${gwRows.length} gateways online receiving live data; ${offlineCount} gateway(s) unavailable.`;
+    if (degradedCount > 0 && offlineCount > 0) {
+      reason = `${freshDataCount}/${gwRows.length} gateway(s) streaming fresh BLE telemetry; ${degradedCount} degraded (stale or missing observations) and ${offlineCount} offline.`;
+    } else if (degradedCount > 0) {
+      reason = `${freshDataCount}/${gwRows.length} gateway(s) streaming fresh BLE telemetry; ${degradedCount} connected gateway(s) have stale or missing observations.`;
+    } else {
+      reason = `${freshDataCount}/${gwRows.length} gateway(s) streaming fresh BLE telemetry; ${offlineCount} gateway(s) offline or unavailable.`;
+    }
   } else {
     systemStatus = 'LIVE';
-    reason = `All ${onlineCount} gateway(s) online and streaming fresh BLE telemetry (${dataFreshnessSec}s ago).`;
+    reason = `All ${freshDataCount} enabled gateway(s) online and streaming fresh BLE telemetry (${dataFreshnessSec}s ago).`;
   }
 
   return {
@@ -256,6 +296,7 @@ export function getSystemStatusSummary(mode: DataMode, syncStaleGateways = true)
     gateway_offline_sec: gatewayOfflineSec,
     total_gateways: gwRows.length,
     online_gateways: onlineCount,
+    degraded_gateways: degradedCount,
     offline_gateways: offlineCount,
     fresh_data_gateways: freshDataCount,
     observation_count: obsStats?.total_obs ?? 0,

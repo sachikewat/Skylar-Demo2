@@ -12,11 +12,13 @@ import {
   History,
   Database,
   Bell,
+  BarChart3,
 } from 'lucide-react';
 import { useApp, type NavPageId } from '../context/AppContext.js';
 import { AnomaliesPage } from './AnomaliesPage.js';
 import { EtaPage } from './EtaPage.js';
 import { CongestionPage } from './CongestionPage.js';
+import { ForecastPerformancePage } from './ForecastPerformancePage.js';
 import { GatewaysPage } from './GatewaysPage.js';
 import { GatewayApiMonitorPage } from './GatewayApiMonitorPage.js';
 import { AssetsPage } from './AssetsPage.js';
@@ -71,14 +73,15 @@ const HubTabBar: React.FC<{ tabs: TabDef[]; active: NavPageId; onSelect: (id: Na
 export const InsightsHubPage: React.FC = () => {
   const { activePage, setActivePage } = useApp();
   const current: NavPageId =
-    activePage === 'eta' || activePage === 'congestion'
+    activePage === 'eta' || activePage === 'congestion' || activePage === 'forecast-performance'
       ? activePage
       : 'anomalies';
 
   const tabs: TabDef[] = [
     { id: 'anomalies', label: 'Workflow Anomalies', icon: ShieldAlert },
     { id: 'eta', label: 'ETA & Delays', icon: Clock },
-    { id: 'congestion', label: 'Zone Congestion (P1)', icon: Activity },
+    { id: 'congestion', label: 'Zone Congestion', icon: Activity },
+    { id: 'forecast-performance', label: 'Forecast Performance', icon: BarChart3 },
   ];
 
   return (
@@ -87,6 +90,7 @@ export const InsightsHubPage: React.FC = () => {
       {current === 'anomalies' && <AnomaliesPage />}
       {current === 'eta' && <EtaPage />}
       {current === 'congestion' && <CongestionPage />}
+      {current === 'forecast-performance' && <ForecastPerformancePage />}
     </div>
   );
 };

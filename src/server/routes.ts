@@ -29,6 +29,7 @@ import { getOnboardingStatus, getSystemStatusSummary } from './statusService.ts'
 import {
   createGroundTruthSession,
   getModelPerformanceDashboard,
+  runModelEvaluation,
   type SplitStrategy,
 } from './validation.ts';
 import { demoSimulator } from './simulator.ts';
@@ -689,9 +690,161 @@ export function createApiRouter() {
         .get(mode) as { c: number }
     ).c;
 
+    const calculatedAtUtc = new Date().toISOString();
+    const dataSource = mode === 'DEMO' ? 'SIMULATED' : 'REAL';
+
+    // Exact server-computed provenance metadata from the actual rows used
+    const dwellRowStats = db
+      .prepare(
+        `SELECT COUNT(*) as sample_size, MIN(transition_ts_utc) as min_ts, MAX(transition_ts_utc) as max_ts
+         FROM movement_history
+         WHERE data_mode = ? AND dwell_in_prev_sec > 0`
+      )
+      .get(mode) as { sample_size: number; min_ts: string | null; max_ts: string | null };
+
+    const activeDwellAssets = assets.filter((a) => a.current_zone_id !== null && a.zone_entered_at_utc !== null);
+    const dwellSampleSize = dwellRowStats.sample_size > 0 ? dwellRowStats.sample_size : activeDwellAssets.length;
+    const dwellWindowStart =
+      dwellRowStats.min_ts ||
+      (activeDwellAssets.length > 0
+        ? activeDwellAssets
+            .map((a) => String(a.zone_entered_at_utc))
+            .sort()[0] || null
+        : null);
+    const dwellWindowEnd = dwellRowStats.max_ts || (activeDwellAssets.length > 0 ? calculatedAtUtc : null);
+
+    const recentEventsTyped = recentEvents as Array<Record<string, unknown>>;
+    const assetUncertaintyByAssetId = new Map<string, { uncertainty_reason: string | null; confidence_category: string | null }>();
+    for (const a of assets) {
+      assetUncertaintyByAssetId.set(String(a.asset_id), {
+        uncertainty_reason: typeof a.uncertainty_reason === 'string' && a.uncertainty_reason.trim() ? a.uncertainty_reason.trim() : null,
+        confidence_category: typeof a.confidence_category === 'string' ? a.confidence_category : null,
+      });
+    }
+    const enrichedRecentActivity = recentEventsTyped.map((ev) => {
+      const conf = Number(ev.zone_confidence ?? 0);
+      const assetMeta = ev.asset_id ? assetUncertaintyByAssetId.get(String(ev.asset_id)) : undefined;
+      const confCat =
+        conf >= 0.75 ? 'High' : conf >= 0.45 ? 'Medium' : 'Needs Check';
+      // Only attach an uncertainty explanation when backed by recorded evidence
+      let evidenceUncertainty: string | null = null;
+      if (conf < 0.75) {
+        if (assetMeta?.uncertainty_reason) {
+          evidenceUncertainty = assetMeta.uncertainty_reason;
+        } else if (!ev.estimated_zone_id) {
+          evidenceUncertainty = 'Gateway is not mapped to a warehouse zone.';
+        } else if (conf < 0.45) {
+          evidenceUncertainty = `Zone probability score (${Math.round(conf * 100)}%) is below the high-confidence threshold.`;
+        }
+      }
+      return {
+        ...ev,
+        confidence_category: confCat,
+        uncertainty_reason: evidenceUncertainty,
+      };
+    });
+
+    const eventTimestamps = recentEventsTyped
+      .map((e) => String(e.ts_utc || ''))
+      .filter(Boolean)
+      .sort();
+    const obsWindow = db
+      .prepare(
+        `SELECT MIN(ts_utc) as min_ts, MAX(ts_utc) as max_ts
+         FROM raw_ble_observations
+         WHERE data_mode = ? AND is_duplicate = 0`
+      )
+      .get(mode) as { min_ts: string | null; max_ts: string | null };
+
+    const totalAnomaliesCount = (
+      db.prepare('SELECT COUNT(*) as c FROM anomalies WHERE data_mode = ?').get(mode) as { c: number }
+    ).c;
+    const resolvedAnomaliesCount = (
+      db
+        .prepare("SELECT COUNT(*) as c FROM anomalies WHERE data_mode = ? AND status IN ('Resolved', 'Dismissed')")
+        .get(mode) as { c: number }
+    ).c;
+    const assetsNeedingCheck = assets
+      .filter((a) => {
+        const conf = Number(a.zone_confidence ?? 0);
+        return a.last_seen_utc !== null && (conf < 0.45 || a.confidence_category === 'Needs Check' || a.anomaly_status !== 'Normal');
+      })
+      .slice(0, 8)
+      .map((a) => ({
+        asset_id: String(a.asset_id),
+        name: String(a.name),
+        current_zone_name: a.current_zone_name ? String(a.current_zone_name) : 'Unobserved',
+        zone_confidence: Number(a.zone_confidence ?? 0),
+        confidence_category: String(a.confidence_category || (Number(a.zone_confidence ?? 0) >= 0.75 ? 'High' : Number(a.zone_confidence ?? 0) >= 0.45 ? 'Medium' : 'Needs Check')),
+        uncertainty_reason: typeof a.uncertainty_reason === 'string' ? a.uncertainty_reason : null,
+        anomaly_status: String(a.anomaly_status || 'Normal'),
+        last_seen_utc: a.last_seen_utc ? String(a.last_seen_utc) : null,
+      }));
+
+    const managerKpis = {
+      throughputCompleted: workflowStats.completed,
+      inFlightAssets: workflowStats.inProgress,
+      slaAtRiskCount: kpis.delayedAssets,
+      anomalyResolutionRatePct:
+        totalAnomaliesCount > 0 ? Math.round((resolvedAnomaliesCount / totalAnomaliesCount) * 100) : null,
+      totalAnomaliesCount,
+      resolvedAnomaliesCount,
+      gatewayAvailabilityPct:
+        systemStatus.total_gateways > 0
+          ? Math.round((systemStatus.fresh_data_gateways / systemStatus.total_gateways) * 100)
+          : null,
+      freshGateways: systemStatus.fresh_data_gateways,
+      totalGateways: systemStatus.total_gateways,
+    };
+
+    const analyticsMeta = {
+      overall: {
+        source: dataSource,
+        sampleSize: observationCount,
+        windowStartUtc: obsWindow.min_ts,
+        windowEndUtc: obsWindow.max_ts,
+        calculatedAtUtc,
+        available: observationCount > 0,
+        unavailableReason: observationCount === 0 ? 'No telemetry observations recorded in this mode yet.' : null,
+      },
+      dwell: {
+        source: dataSource,
+        sampleSize: dwellSampleSize,
+        windowStartUtc: dwellWindowStart,
+        windowEndUtc: dwellWindowEnd,
+        calculatedAtUtc,
+        available: dwellSampleSize > 0,
+        unavailableReason:
+          dwellSampleSize === 0 ? 'No completed zone transitions or active zone occupancy observations yet.' : null,
+        basis: dwellRowStats.sample_size > 0 ? 'completed_zone_transitions' : 'active_zone_dwell',
+      },
+      confidenceTrend: {
+        source: dataSource,
+        sampleSize: recentEventsTyped.length,
+        windowStartUtc: eventTimestamps[0] ?? null,
+        windowEndUtc: eventTimestamps[eventTimestamps.length - 1] ?? null,
+        calculatedAtUtc,
+        available: recentEventsTyped.length > 0,
+        unavailableReason:
+          recentEventsTyped.length === 0 ? 'No normalized zone-estimation events recorded yet.' : null,
+      },
+      movements: {
+        source: dataSource,
+        sampleSize: recentEventsTyped.length,
+        windowStartUtc: eventTimestamps[0] ?? null,
+        windowEndUtc: eventTimestamps[eventTimestamps.length - 1] ?? null,
+        calculatedAtUtc,
+        available: recentEventsTyped.length > 0,
+        unavailableReason: recentEventsTyped.length === 0 ? 'No asset movement events recorded yet.' : null,
+      },
+    };
+
     res.json({
       dataMode: mode,
       kpis,
+      managerKpis,
+      assetsNeedingCheck,
+      analyticsMeta,
       zoneDistribution: Object.entries(zoneCounts).map(([name, count]) => ({ name, count })),
       dwellByZone,
       anomaliesByCategory: allAnoms,
@@ -700,7 +853,7 @@ export function createApiRouter() {
       gateways,
       beacons,
       recentObservations,
-      recentActivity: recentEvents,
+      recentActivity: enrichedRecentActivity,
       movementTimeline: moves,
       alerts: (alerts as Array<Record<string, unknown>>).map((a) => ({
         ...a,
@@ -924,8 +1077,38 @@ export function createApiRouter() {
     res.status(201).json(created);
   });
 
-  router.post('/validation/evaluate', requirePermission('write:settings'), (_req: AuthedRequest, res: Response) => {
-    res.status(409).json({ error: 'Verified evaluation requires held-out BLE packet replay. This preview does not have the verified replay evaluator.' });
+  router.post('/validation/evaluate', requirePermission('write:settings'), (req: AuthedRequest, res: Response) => {
+    const mode = getDataMode(req);
+    const body = req.body || {};
+    const expectedSource = mode === 'DEMO' ? 'SIMULATED' : 'REAL';
+    if (body.dataset_source && String(body.dataset_source).toUpperCase() !== expectedSource) {
+      return res.status(400).json({ error: `Dataset source must be ${expectedSource} in ${mode} mode.` });
+    }
+    const rawSplit = typeof body.split_by === 'string' ? body.split_by.trim().toLowerCase() : 'day';
+    const validSplits: SplitStrategy[] = ['day', 'site', 'location'];
+    if (!validSplits.includes(rawSplit as SplitStrategy)) {
+      return res.status(400).json({ error: 'split_by must be one of: day, site, location.' });
+    }
+    const result = runModelEvaluation({
+      dataMode: mode,
+      datasetSource: expectedSource,
+      splitBy: rawSplit as SplitStrategy,
+    });
+    logAudit({
+      user: req.user,
+      action: 'RUN_MODEL_EVALUATION',
+      resourceType: 'validation',
+      resourceId: String(result.id),
+      details: {
+        dataset_source: result.dataset_source,
+        split_strategy: result.split_strategy,
+        eval_size: result.eval_size,
+        metrics_sufficient: result.metrics_sufficient,
+      },
+      ip: req.ip,
+      dataMode: mode,
+    });
+    res.json(result);
   });
 
   // ---------------- ASSETS ----------------
@@ -1919,10 +2102,31 @@ export function createApiRouter() {
         .get(mode) as { c: number }
     ).c;
 
-    const movementEvidence = db.prepare(`SELECT COUNT(*) AS sample_size, MAX(transition_ts_utc) AS last_observed_utc
-      FROM movement_history WHERE data_mode = ? AND from_zone_id IS NOT NULL
-        AND to_zone_id IS NOT NULL AND from_zone_id <> to_zone_id AND transition_ts_utc <= ?`)
-      .get(mode, new Date().toISOString());
+    const movementEvidence = db
+      .prepare(
+        `SELECT COUNT(*) AS sample_size, MIN(transition_ts_utc) AS first_observed_utc, MAX(transition_ts_utc) AS last_observed_utc
+         FROM movement_history WHERE data_mode = ? AND from_zone_id IS NOT NULL
+           AND to_zone_id IS NOT NULL AND from_zone_id <> to_zone_id AND transition_ts_utc <= ?`
+      )
+      .get(mode, new Date().toISOString()) as {
+      sample_size: number;
+      first_observed_utc: string | null;
+      last_observed_utc: string | null;
+    };
+
+    const calculatedAtUtc = new Date().toISOString();
+    const analyticsMeta = {
+      source: mode === 'DEMO' ? 'SIMULATED' : 'REAL',
+      sampleSize: movementEvidence?.sample_size ?? 0,
+      windowStartUtc: movementEvidence?.first_observed_utc ?? null,
+      windowEndUtc: movementEvidence?.last_observed_utc ?? null,
+      calculatedAtUtc,
+      available: observationCount > 0,
+      unavailableReason:
+        observationCount === 0
+          ? 'No BLE observations received in this mode yet; anomaly detection awaits telemetry.'
+          : null,
+    };
 
     res.json({
       anomalies: rows.map((r) => ({
@@ -1935,6 +2139,7 @@ export function createApiRouter() {
       operatorActions: actions,
       observationCount,
       movementEvidence,
+      analyticsMeta,
       markovSummary: initializeMarkovModel(mode),
       systemStatus: getSystemStatusSummary(mode, false),
       dataSufficiency: gatewayApiService.getDataSufficiencyReport(mode),
@@ -2018,6 +2223,39 @@ export function createApiRouter() {
       )
       .all(mode) as Array<Record<string, unknown>>;
 
+    const etaHistoryStats = db
+      .prepare(
+        `SELECT COUNT(*) as sample_size, MIN(transition_ts_utc) as min_ts, MAX(transition_ts_utc) as max_ts
+         FROM movement_history
+         WHERE data_mode = ? AND dwell_in_prev_sec > 0`
+      )
+      .get(mode) as { sample_size: number; min_ts: string | null; max_ts: string | null };
+    const latestEtaCalc =
+      rows.length > 0
+        ? rows
+            .map((r) => String(r.updated_at_utc || ''))
+            .filter(Boolean)
+            .sort()
+            .pop() || new Date().toISOString()
+        : new Date().toISOString();
+    const usableEtaCount = rows.filter((r) => !r.is_data_insufficient && Number(r.predicted_dispatch_sec) >= 0).length;
+
+    const analyticsMeta = {
+      source: mode === 'DEMO' ? 'SIMULATED' : 'REAL',
+      sampleSize: etaHistoryStats.sample_size > 0 ? etaHistoryStats.sample_size : rows.length,
+      windowStartUtc: etaHistoryStats.min_ts,
+      windowEndUtc: etaHistoryStats.max_ts,
+      calculatedAtUtc: latestEtaCalc,
+      available: enabled && usableEtaCount > 0,
+      unavailableReason: !enabled
+        ? 'Dispatch ETA estimation is disabled in Settings.'
+        : rows.length === 0
+        ? 'No active tracked assets with mapped zone telemetry yet.'
+        : usableEtaCount === 0
+        ? 'Waiting for assets in mapped warehouse zones to generate ETA estimates.'
+        : null,
+    };
+
     res.json({
       predictions: rows.map(({ model_version, feature_snapshot_json, ...r }) => {
         const features = JSON.parse(String(feature_snapshot_json || '{}'));
@@ -2031,6 +2269,7 @@ export function createApiRouter() {
         };
       }),
       dataSufficiency: gatewayApiService.getDataSufficiencyReport(mode),
+      analyticsMeta,
       config: {
         enabled,
         modelStatus: etaModel?.status || 'Baseline',
@@ -2101,24 +2340,66 @@ export function createApiRouter() {
       };
     });
 
+    const lookbackMinutes = Math.max(1, Math.min(240, Math.round(getSetting<number>('ai.congestionLookbackMinutes', 15))));
+    const windowEndUtc = new Date().toISOString();
+    const windowStartUtc = new Date(Date.now() - lookbackMinutes * 60_000).toISOString();
+    const recentMovesInWindow = (
+      db
+        .prepare(
+          `SELECT COUNT(*) as c FROM movement_history
+           WHERE data_mode = ? AND transition_ts_utc >= ? AND transition_ts_utc <= ?`
+        )
+        .get(mode, windowStartUtc, windowEndUtc) as { c: number }
+    ).c;
+    const observedAssetsCount = assets.filter((a) => a.current_zone_id !== null).length;
+    const totalObsInMode = (
+      db.prepare('SELECT COUNT(*) as c FROM raw_ble_observations WHERE data_mode = ? AND is_duplicate = 0').get(mode) as { c: number }
+    ).c;
+    const latestCalcUtc =
+      latest.length > 0
+        ? latest
+            .map((c) => String(c.ts_utc || ''))
+            .filter(Boolean)
+            .sort()
+            .pop() || windowEndUtc
+        : windowEndUtc;
+    const congestionSampleSize = recentMovesInWindow > 0 ? recentMovesInWindow : observedAssetsCount;
+
+    const analyticsMeta = {
+      source: mode === 'DEMO' ? 'SIMULATED' : 'REAL',
+      sampleSize: congestionSampleSize,
+      windowStartUtc: totalObsInMode > 0 ? windowStartUtc : null,
+      windowEndUtc: totalObsInMode > 0 ? windowEndUtc : null,
+      calculatedAtUtc: latestCalcUtc,
+      available: enabled && latest.length > 0 && totalObsInMode > 0,
+      unavailableReason: !enabled
+        ? 'Zone Congestion forecasting is disabled in Settings.'
+        : totalObsInMode === 0
+        ? 'No telemetry observations received in this mode yet.'
+        : latest.length === 0
+        ? 'No active warehouse zones configured.'
+        : null,
+      basis: `${lookbackMinutes}m_lookback_window`,
+    };
+
     res.json({
       current: latest.map(({ model_version, ...c }) => {
-        const history = learnZoneFlow(mode, Number(c.zone_id), Date.parse(String(c.ts_utc)),
-          Math.max(1, Math.min(240, Math.round(getSetting<number>('ai.congestionLookbackMinutes', 15)))));
+        const flowHistory = learnZoneFlow(mode, Number(c.zone_id), Date.parse(String(c.ts_utc)), lookbackMinutes);
         return {
           ...c,
           contributing_assets: JSON.parse(String(c.contributing_assets_json || '[]')),
           is_simulated_forecast: Boolean(c.is_simulated_forecast),
-          historical_days: history.days,
-          historical_windows: history.windows,
+          historical_days: flowHistory.days,
+          historical_windows: flowHistory.windows,
         };
       }),
       history,
       utilization,
+      analyticsMeta,
       config: {
         enabled,
         modelStatus: congModel?.status || 'Experimental',
-        lookbackMinutes: getSetting<number>('ai.congestionLookbackMinutes', 15),
+        lookbackMinutes,
         moderateOccupancy: getSetting<number>('ai.congestionModerateOccupancy', 2),
         highOccupancy: getSetting<number>('ai.congestionHighOccupancy', 3),
         criticalOccupancy: getSetting<number>('ai.congestionCriticalOccupancy', 4),

@@ -11,6 +11,7 @@ import {
   type MarkovState,
 } from './markov.ts';
 import { getSystemStatusSummary } from './statusService.ts';
+import { countCompletedCycles } from './forecastHistory.ts';
 import type { DataMode } from '../types/index.ts';
 
 export const MIN_EVAL_SAMPLES = 5;
@@ -621,7 +622,6 @@ export function getModelPerformanceDashboard(mode: DataMode) {
     .prepare(
       `SELECT * FROM model_evaluation_runs
        WHERE data_mode = ? AND dataset_source = ?
-         AND CASE WHEN json_valid(ci_json) THEN COALESCE(json_extract(ci_json, '$.assessment.packets'), 0) > 0 ELSE 0 END
        ORDER BY completed_at_utc DESC, id DESC LIMIT 20`
     )
     .all(mode, source) as Array<Record<string, unknown>>;
@@ -674,8 +674,181 @@ export function getModelPerformanceDashboard(mode: DataMode) {
   const latestSufficientRun = runs.find((r) => r.metrics_sufficient) || null;
   const latestRun = runs[0] || null;
 
+  const modelRows = db
+    .prepare('SELECT version, status, is_active FROM model_versions')
+    .all() as Array<{ version: string; status: string; is_active: number }>;
+  const modelByVersion = new Map(modelRows.map((m) => [m.version, m]));
+
+  const readSetting = <T,>(key: string, fallback: T): T => {
+    const row = db.prepare('SELECT value_json FROM system_settings WHERE key = ?').get(key) as
+      | { value_json: string }
+      | undefined;
+    if (!row) return fallback;
+    try {
+      return JSON.parse(row.value_json) as T;
+    } catch {
+      return fallback;
+    }
+  };
+
+  const etaModel = modelByVersion.get('eta-baseline-v1.1');
+  const congModel = modelByVersion.get('congestion-queue-v0.9');
+  const etaEnabled =
+    readSetting<boolean>('ai.etaPredictionEnabled', true) &&
+    (etaModel ? Boolean(etaModel.is_active) && etaModel.status !== 'Archived' : true);
+  const congEnabled =
+    readSetting<boolean>('ai.congestionForecastEnabled', true) &&
+    (congModel ? Boolean(congModel.is_active) && congModel.status !== 'Archived' : true);
+  const etaMinCycles = Math.max(1, Math.round(readSetting<number>('ai.etaMinCompletedCycles', 20)));
+  const completedCycles = countCompletedCycles(mode);
+  const latestEtaRow = db
+    .prepare('SELECT MAX(updated_at_utc) as ts, COUNT(*) as c FROM eta_predictions WHERE data_mode = ?')
+    .get(mode) as { ts: string | null; c: number };
+  const latestCongRow = db
+    .prepare('SELECT MAX(ts_utc) as ts, COUNT(*) as c FROM congestion_predictions WHERE data_mode = ?')
+    .get(mode) as { ts: string | null; c: number };
+
+  const module_readiness = [
+    {
+      key: 'route_anomaly',
+      display_name: 'Route Anomaly Detection',
+      status_label: markov.learning_status === 'ACTIVE' ? 'Active' : 'Collecting History',
+      enabled: true,
+      sample_size: markov.total_transitions,
+      required_samples: markov.min_required_transitions,
+      last_updated_utc: markov.last_trained_utc,
+      summary:
+        markov.learning_status === 'ACTIVE'
+          ? `Learned from ${markov.total_transitions} zone transitions in ${source} telemetry.`
+          : `Collected ${markov.total_transitions}/${markov.min_required_transitions} zone transitions; Workflow Rules remain active until history is sufficient.`,
+    },
+    {
+      key: 'workflow_rules',
+      display_name: 'Workflow Rules',
+      status_label: 'Active',
+      enabled: true,
+      sample_size: systemStatus.observation_count,
+      required_samples: 1,
+      last_updated_utc: systemStatus.last_data_utc,
+      summary: 'Evaluates expected zone sequence, dwell limits, and gateway/beacon freshness on every observation.',
+    },
+    {
+      key: 'dispatch_eta',
+      display_name: 'Dispatch ETA',
+      status_label: etaModel?.status || 'Baseline',
+      enabled: etaEnabled,
+      sample_size: completedCycles,
+      required_samples: etaMinCycles,
+      last_updated_utc: latestEtaRow.ts,
+      summary: !etaEnabled
+        ? 'Disabled by administrator in Settings.'
+        : completedCycles >= etaMinCycles
+        ? `Using ${completedCycles} completed warehouse cycles across ${latestEtaRow.c} active asset estimate(s).`
+        : `Baseline estimate active (${completedCycles}/${etaMinCycles} completed cycles recorded).`,
+    },
+    {
+      key: 'zone_congestion',
+      display_name: 'Zone Congestion',
+      status_label: congModel?.status || 'Experimental',
+      enabled: congEnabled,
+      sample_size: latestCongRow.c,
+      required_samples: 1,
+      last_updated_utc: latestCongRow.ts,
+      summary: !congEnabled
+        ? 'Disabled by administrator in Settings.'
+        : latestCongRow.c > 0
+        ? `Experimental forecast active with ${latestCongRow.c} snapshot row(s) recorded in ${source} mode.`
+        : 'Awaiting zone observations to generate 5-minute and 10-minute occupancy projections.',
+    },
+  ];
+
+  const isReal = source === 'REAL';
+  const hasRealEval = isReal && Boolean(latestSufficientRun);
+  const hasRealCalibration = isReal && Boolean(latestSufficientRun && latestSufficientRun.ece !== null);
+
+  const validation_checklist = [
+    {
+      key: 'held_out_eval',
+      label: 'Held-out route evaluation (grouped by day/site/location)',
+      status: hasRealEval ? ('Verified' as const) : latestSufficientRun ? ('Simulated Only' as const) : ('Pending' as const),
+      detail: hasRealEval
+        ? `Computed on n=${latestSufficientRun!.eval_size} held-out REAL labelled observations (split by ${latestSufficientRun!.split_strategy}).`
+        : latestSufficientRun
+        ? `Computed on n=${latestSufficientRun.eval_size} SIMULATED demo observations only — excluded from real-world claims.`
+        : `Requires at least ${MIN_EVAL_SAMPLES} held-out labelled observations in ${source} mode.`,
+    },
+    {
+      key: 'calibration_ece',
+      label: 'Confidence calibration & risk-coverage audit',
+      status: hasRealCalibration
+        ? ('Verified' as const)
+        : latestSufficientRun?.ece !== null && latestSufficientRun?.ece !== undefined
+        ? ('Simulated Only' as const)
+        : ('Pending' as const),
+      detail: hasRealCalibration
+        ? `Calibration gap computed on n=${latestSufficientRun!.eval_size} REAL observations.`
+        : latestSufficientRun?.ece !== null && latestSufficientRun?.ece !== undefined
+        ? `Calibration gap computed on SIMULATED data only (not real hardware evidence).`
+        : `Requires at least ${MIN_CALIBRATION_SAMPLES} held-out labelled observations to report calibration error.`,
+    },
+    {
+      key: 'physical_protocol',
+      label: 'Physical hardware validation protocol (live site walkthrough)',
+      status: 'Not Verified' as const,
+      detail: 'Requires physical BLE beacon/gateway walkthrough across target warehouse zones with independent ground-truth logging.',
+    },
+    {
+      key: 'production_performance',
+      label: 'Sustained production shift performance sign-off',
+      status: 'Not Verified' as const,
+      detail: 'Requires multi-shift production telemetry review against operational dispatch logs before production certification.',
+    },
+    {
+      key: 'human_override_monitoring',
+      label: 'Human override & dismissal feedback monitoring',
+      status: 'Not Verified' as const,
+      detail: 'Operator anomaly dismissals and resolutions are logged, but automated override-rate thresholds are not yet certified.',
+    },
+    {
+      key: 'statistical_significance',
+      label: 'Statistical significance test vs Workflow Rules',
+      status: 'Not Verified' as const,
+      detail: '95% Wilson intervals are shown per metric; formal paired significance testing requires larger multi-day real shift datasets.',
+    },
+    {
+      key: 'robustness_slicing',
+      label: 'Robustness slicing (by zone, shift, tag model, gateway density)',
+      status: 'Not Verified' as const,
+      detail: 'Subgroup slice testing across warehouse shifts and hardware models has not been completed.',
+    },
+    {
+      key: 'scheduled_monitoring',
+      label: 'Scheduled recurring drift & performance monitoring',
+      status: 'Not Verified' as const,
+      detail: 'On-demand drift checks run in the server; scheduled recurring validation jobs and alerting policies remain open.',
+    },
+  ];
+
+  const model_card = {
+    intended_use:
+      'Assists warehouse teams by flagging unusual asset route transitions, workflow deviations, dispatch ETA delays, and short-term zone congestion from local BLE gateway observations.',
+    inputs:
+      'Local SQLite records of BLE gateway observations, mapped warehouse zones, asset/beacon assignments, and configured workflow sequences.',
+    outputs:
+      'Route anomaly alerts with plain-language explanations, qualitative confidence levels (High, Medium, Needs Check), dispatch ETA ranges, and 5/10-minute zone occupancy projections.',
+    limitations: [
+      'BLE signal reflections, single-gateway coverage, or unmapped gateways reduce zone certainty and trigger Needs Check or abstention.',
+      'Simulated Demo diagnostics are strictly isolated and never counted as real hardware validation evidence.',
+      'Dispatch ETA (Baseline) and Zone Congestion (Experimental) remain uncertified until validated against multi-shift site data.',
+    ],
+    provenance_policy:
+      'All computation stays on the local server; REAL and SIMULATED observations, training counts, and evaluation runs are strictly segregated by mode and dataset source.',
+  };
+
   return {
     model_name: markov.model_name,
+    display_name: 'Route Anomaly Detection',
+    baseline_display_name: 'Workflow Rules',
     model_version: markov.model_version,
     data_mode: mode,
     dataset_source: source,
@@ -702,5 +875,8 @@ export function getModelPerformanceDashboard(mode: DataMode) {
     evaluation_history: runs,
     ground_truth_sessions: sessions,
     total_ground_truth_observations: totalGroundTruthObs,
+    module_readiness,
+    model_card,
+    validation_checklist,
   };
 }

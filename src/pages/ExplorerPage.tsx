@@ -1,43 +1,48 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import { Download, Search } from 'lucide-react';
 import { apiFetch, exportRowsToCsv, formatLocalTime } from '../lib/api.js';
 import { useApp } from '../context/AppContext.js';
+import { useModeData } from '../lib/useModeData.js';
+import { PageErrorBanner, PageLoadingPanel } from '../components/StatusBadge.js';
 import type { NormalizedEvent, RawObservation } from '../types/index.js';
 
 export const ExplorerPage: React.FC = () => {
   const { dataMode, refreshTick } = useApp();
   const [tab, setTab] = useState<'raw' | 'normalized' | 'inference'>('raw');
-  const [rawObs, setRawObs] = useState<RawObservation[]>([]);
-  const [normEvents, setNormEvents] = useState<NormalizedEvent[]>([]);
-  const [inference, setInference] = useState<Array<Record<string, unknown>>>([]);
   const [search, setSearch] = useState('');
   const [selectedJson, setSelectedJson] = useState<string | null>(null);
-  const [range, setRange] = useState({ from: '', before: '' });
-  const [rangeError, setRangeError] = useState('');
-  const [loadError, setLoadError] = useState('');
 
-  useEffect(() => {
-    const request = new AbortController();
-    const params = new URLSearchParams({ limit: '150' });
-    if (range.from) params.set('rawFrom', range.from);
-    if (range.before) params.set('rawBefore', range.before);
-    apiFetch<{
+  const fetchExplorer = useCallback(async (mode: 'LIVE' | 'DEMO') => {
+    const res = await apiFetch<{
       rawObservations: RawObservation[];
       normalizedEvents: NormalizedEvent[];
       aiInference: Array<Record<string, unknown>>;
-    }>(`/api/explorer?${params}`, { modeOverride: dataMode, signal: request.signal })
-      .then(res => {
-        if (request.signal.aborted) return;
-        setRawObs(res.rawObservations);
-        setNormEvents(res.normalizedEvents);
-        setInference(res.aiInference);
-        setLoadError('');
-      })
-      .catch(error => {
-        if (!request.signal.aborted) setLoadError(error instanceof Error ? error.message : 'Unable to load telemetry.');
-      });
-    return () => request.abort();
-  }, [dataMode, refreshTick, range]);
+    }>('/api/explorer?limit=150', { modeOverride: mode });
+    return {
+      rawObservations: Array.isArray(res?.rawObservations) ? res.rawObservations : [],
+      normalizedEvents: Array.isArray(res?.normalizedEvents) ? res.normalizedEvents : [],
+      aiInference: Array.isArray(res?.aiInference) ? res.aiInference : [],
+    };
+  }, []);
+
+  const {
+    data: explorerData,
+    loading,
+    refreshing,
+    error,
+    reload,
+  } = useModeData(fetchExplorer, {
+    dataMode,
+    refreshTick,
+  });
+
+  useEffect(() => {
+    setSelectedJson(null);
+  }, [dataMode]);
+
+  const rawObs = explorerData?.rawObservations ?? [];
+  const normEvents = explorerData?.normalizedEvents ?? [];
+  const inference = explorerData?.aiInference ?? [];
 
   const filterMatch = (obj: unknown) => {
     if (!search.trim()) return true;
@@ -52,12 +57,14 @@ export const ExplorerPage: React.FC = () => {
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">Data Explorer</h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400">
-            Technical telemetry workbench inspecting raw BLE packets from the live API, normalized events, and analytics results.
+          <h1 className="text-xl font-bold text-slate-900">Data Explorer</h1>
+          <p className="text-sm text-slate-500">
+            Technical telemetry workbench inspecting raw BLE packets from the live API, normalized events, and analytics results ({dataMode}).
+            {refreshing && <span className="ml-2 text-xs text-slate-400">Refreshing…</span>}
           </p>
         </div>
         <button
+          disabled={!explorerData}
           onClick={() => {
             const target =
               tab === 'raw'
@@ -67,98 +74,72 @@ export const ExplorerPage: React.FC = () => {
                 : filteredInf;
             exportRowsToCsv(`explorer_${tab}_${dataMode.toLowerCase()}.csv`, target as unknown as Array<Record<string, unknown>>);
           }}
-          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg"
+          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 rounded-lg disabled:opacity-50"
         >
           <Download className="w-3.5 h-3.5" /> Export Current View
         </button>
       </div>
 
       {/* Tabs & Search */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
+      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
           <button
             onClick={() => setTab('raw')}
-            className={`px-3 py-1.5 text-xs font-medium rounded-md ${tab === 'raw' ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'}`}
+            className={`px-3 py-1.5 text-xs font-medium rounded-md ${tab === 'raw' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}
           >
             Raw BLE Observations ({filteredRaw.length})
           </button>
           <button
             onClick={() => setTab('normalized')}
-            className={`px-3 py-1.5 text-xs font-medium rounded-md ${tab === 'normalized' ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'}`}
+            className={`px-3 py-1.5 text-xs font-medium rounded-md ${tab === 'normalized' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}
           >
             Normalized Events ({filteredNorm.length})
           </button>
           <button
             onClick={() => setTab('inference')}
-            className={`px-3 py-1.5 text-xs font-medium rounded-md ${tab === 'inference' ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'}`}
+            className={`px-3 py-1.5 text-xs font-medium rounded-md ${tab === 'inference' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}
           >
-            AI Inference Output ({filteredInf.length})
+            Analytics Output ({filteredInf.length})
           </button>
         </div>
 
         <div className="relative min-w-[240px]">
-          <Search className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
             placeholder="Filter Tag, EPC, Gateway, Asset..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="w-full pl-9 pr-3 py-1.5 text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 rounded-lg"
+            className="w-full pl-9 pr-3 py-1.5 text-sm bg-white border border-slate-200 text-slate-900 placeholder:text-slate-400 rounded-lg"
           />
         </div>
       </div>
 
-      {tab === 'raw' && (
-        <form
-          className="flex flex-wrap items-end gap-3 text-xs text-slate-700 dark:text-slate-300"
-          onSubmit={event => {
-            event.preventDefault();
-            const values = new FormData(event.currentTarget);
-            const fromValue = values.get('from');
-            const beforeValue = values.get('before');
-            const from = fromValue ? new Date(`${fromValue}Z`).toISOString() : '';
-            const before = beforeValue ? new Date(`${beforeValue}Z`).toISOString() : '';
-            if (from && before && from >= before) {
-              setRangeError('Choose an end time after the start time.');
-              return;
-            }
-            setRangeError('');
-            setRawObs([]);
-            setSelectedJson(null);
-            setRange({ from, before });
-          }}
-        >
-          <label className="grid gap-1">
-            From (UTC)
-            <input type="datetime-local" name="from" step="1"
-              className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 dark:border-slate-700 dark:bg-slate-900" />
-          </label>
-          <label className="grid gap-1">
-            Before (UTC)
-            <input type="datetime-local" name="before" step="1"
-              className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 dark:border-slate-700 dark:bg-slate-900" />
-          </label>
-          <button type="submit" className="rounded-lg bg-blue-700 px-3 py-2 font-medium text-white">Apply time range</button>
-          {(range.from || range.before) && (
-            <button type="button" className="px-2 py-2 underline" onClick={event => {
-              event.currentTarget.form?.reset();
-              setRangeError('');
-              setRawObs([]);
-              setSelectedJson(null);
-              setRange({ from: '', before: '' });
-            }}>Clear time range</button>
-          )}
-          {rangeError && <p role="alert" className="text-red-700 dark:text-red-400">{rangeError}</p>}
-        </form>
+      {error && explorerData && (
+        <PageErrorBanner
+          title="Unable to refresh explorer records"
+          message={error}
+          onRetry={reload}
+          retrying={refreshing}
+        />
       )}
-      {loadError && <p role="alert" className="text-xs text-red-700 dark:text-red-400">{loadError}</p>}
 
+      {loading && !explorerData ? (
+        <PageLoadingPanel label={`Loading telemetry explorer for ${dataMode} mode...`} />
+      ) : error && !explorerData ? (
+        <PageErrorBanner
+          title={`Could not load explorer data in ${dataMode} mode`}
+          message={error}
+          onRetry={reload}
+          blocking
+        />
+      ) : (
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 items-start">
-        <div className={`${selectedJson ? 'lg:col-span-2' : 'lg:col-span-3'} bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xs overflow-hidden`}>
+        <div className={`${selectedJson ? 'lg:col-span-2' : 'lg:col-span-3'} bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden`}>
           {tab === 'raw' && (
             <div className="overflow-x-auto max-h-[520px]">
               {filteredRaw.length === 0 ? (
-                <div className="p-10 text-center text-xs text-slate-500 dark:text-slate-400">No raw BLE observations match this view in {dataMode} mode.</div>
+                <div className="p-10 text-center text-xs text-slate-500">Confirmed empty: no raw BLE observations recorded in {dataMode} mode yet.</div>
               ) : (
                 <table className="w-full text-left border-collapse text-xs font-mono tabular-nums">
                   <thead>
@@ -303,6 +284,7 @@ export const ExplorerPage: React.FC = () => {
           </div>
         )}
       </div>
+      )}
     </div>
   );
 };

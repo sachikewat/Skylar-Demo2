@@ -2,7 +2,15 @@ import React, { useEffect, useState, useCallback } from 'react';
 import { Plus, Download, Search, Eye, Edit2, Trash2, ArrowLeft, Upload, X } from 'lucide-react';
 import { apiFetch, exportRowsToCsv, formatDuration, formatLocalTime, formatRelativeAge } from '../lib/api.js';
 import { useApp } from '../context/AppContext.js';
-import { StatusLabel } from '../components/StatusBadge.js';
+import {
+  ConfidenceBadge,
+  PageErrorBanner,
+  PageLoadingPanel,
+  SeverityBadge,
+  StatusLabel,
+} from '../components/StatusBadge.js';
+import { useModeData } from '../lib/useModeData.js';
+import { hasPermission } from '../lib/permissions.js';
 import type { Asset, Beacon } from '../types/index.js';
 
 const SAMPLE_ASN_CSV = `asn_number,asset_id,asset_name,asset_type,beacon_id,expected_zone,workflow_name
@@ -10,11 +18,9 @@ ASN-2026-001,CART-101,Receiving Cart 101,Material Cart,AC233FA10001,Receiving,St
 ASN-2026-002,TOTE-102,Cold Storage Tote 102,Storage Tote,AC233FA10002,Storage,Standard Fulfillment Flow`;
 
 export const AssetsPage: React.FC = () => {
-  const { dataMode, refreshTick, selectedAssetId, setSelectedAssetId, notify, confirmAction, triggerRefresh } = useApp();
-  const [assets, setAssets] = useState<Asset[]>([]);
-  const [beacons, setBeacons] = useState<Beacon[]>([]);
+  const { dataMode, refreshTick, selectedAssetId, setSelectedAssetId, notify, confirmAction, triggerRefresh, user } = useApp();
+  const canManageAssets = hasPermission(user, 'write:assets');
   const [search, setSearch] = useState('');
-  const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
   const [importCsv, setImportCsv] = useState(SAMPLE_ASN_CSV);
@@ -27,39 +33,51 @@ export const AssetsPage: React.FC = () => {
   const [formType, setFormType] = useState<Asset['asset_type']>('Material Cart');
   const [formBeacon, setFormBeacon] = useState('');
 
-  const load = useCallback(async () => {
-    try {
-      const [aRes, bRes] = await Promise.all([
-        apiFetch<{ assets: Asset[] }>('/api/assets'),
-        apiFetch<{ beacons: Beacon[] }>('/api/beacons'),
-      ]);
-      setAssets(Array.isArray(aRes?.assets) ? aRes.assets : []);
-      setBeacons(Array.isArray(bRes?.beacons) ? bRes.beacons : []);
-    } catch (err) {
-      notify('error', err instanceof Error ? err.message : 'Failed to load assets');
-    } finally {
-      setLoading(false);
-    }
-  }, [notify]);
+  const fetchAssetsAndBeacons = useCallback(async (mode: 'LIVE' | 'DEMO') => {
+    const [aRes, bRes] = await Promise.all([
+      apiFetch<{ assets: Asset[] }>('/api/assets', { modeOverride: mode }),
+      apiFetch<{ beacons: Beacon[] }>('/api/beacons', { modeOverride: mode }),
+    ]);
+    return {
+      assets: Array.isArray(aRes?.assets) ? aRes.assets : [],
+      beacons: Array.isArray(bRes?.beacons) ? bRes.beacons : [],
+    };
+  }, []);
+
+  const {
+    data: assetBundle,
+    loading,
+    refreshing,
+    error,
+    reload: load,
+  } = useModeData(fetchAssetsAndBeacons, {
+    dataMode,
+    refreshTick,
+  });
+
+  const assets = assetBundle?.assets ?? [];
+  const beacons = assetBundle?.beacons ?? [];
 
   useEffect(() => {
-    setLoading(true);
-    load();
-  }, [dataMode, load]);
+    setDetailData(null);
+    setSelectedAssetId(null);
+  }, [dataMode, setSelectedAssetId]);
 
   useEffect(() => {
-    if (refreshTick > 0) load();
-  }, [refreshTick, load]);
-
-  useEffect(() => {
-    if (selectedAssetId) {
-      apiFetch<Record<string, unknown>>(`/api/assets/${selectedAssetId}`)
-        .then(setDetailData)
-        .catch(() => {});
-    } else {
+    if (!selectedAssetId) {
       setDetailData(null);
+      return;
     }
-  }, [selectedAssetId, refreshTick]);
+    let cancelled = false;
+    apiFetch<Record<string, unknown>>(`/api/assets/${encodeURIComponent(selectedAssetId)}`, { modeOverride: dataMode })
+      .then((res) => {
+        if (!cancelled) setDetailData(res);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedAssetId, dataMode, refreshTick]);
 
   const openCreate = () => {
     setEditingAsset(null);
@@ -182,8 +200,12 @@ export const AssetsPage: React.FC = () => {
               <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">{asset.current_zone_name || 'Unobserved'}</div>
             </div>
             <div>
-              <div className="text-xs text-slate-500 dark:text-slate-400">Confidence</div>
-              <StatusLabel label={asset.confidence_category || 'Needs Check'} />
+              <div className="text-xs text-slate-500">Confidence</div>
+              <ConfidenceBadge
+                category={asset.confidence_category}
+                score={asset.zone_confidence}
+                uncertaintyReason={asset.uncertainty_reason}
+              />
             </div>
             <div>
               <div className="text-xs text-slate-500 dark:text-slate-400">Zone Dwell</div>
@@ -238,8 +260,8 @@ export const AssetsPage: React.FC = () => {
                 {anomalies.map((an) => (
                   <div key={String(an.anomaly_uid)} className="p-3 border border-slate-200 dark:border-slate-800 rounded-lg text-xs">
                     <div className="flex items-center justify-between">
-                      <span className="font-semibold text-slate-900 dark:text-slate-100">{String(an.anomaly_type)}</span>
-                      <StatusLabel label={String(an.severity)} />
+                      <span className="font-semibold text-slate-900">{String(an.anomaly_type)}</span>
+                      <SeverityBadge severity={String(an.severity)} />
                     </div>
                     <p className="text-slate-600 dark:text-slate-300 mt-1">{String(an.explanation)}</p>
                     <div className="mt-1 font-mono text-[11px] text-slate-400 dark:text-slate-500">
@@ -316,28 +338,52 @@ export const AssetsPage: React.FC = () => {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button
+            disabled={filtered.length === 0}
             onClick={() => exportRowsToCsv(`assets_${dataMode.toLowerCase()}.csv`, filtered as unknown as Array<Record<string, unknown>>)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg disabled:opacity-50"
           >
             <Download className="w-3.5 h-3.5" /> Export CSV
           </button>
-          <button
-            onClick={() => setShowImportModal(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg"
-          >
-            <Upload className="w-3.5 h-3.5" /> Import WMS / ASN
-          </button>
-          <button
-            onClick={openCreate}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg"
-          >
-            <Plus className="w-3.5 h-3.5" /> Add Asset
-          </button>
+          {canManageAssets && (
+            <>
+              <button
+                onClick={() => setShowImportModal(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg"
+              >
+                <Upload className="w-3.5 h-3.5" /> Import WMS / ASN
+              </button>
+              <button
+                onClick={openCreate}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg"
+              >
+                <Plus className="w-3.5 h-3.5" /> Add Asset
+              </button>
+            </>
+          )}
         </div>
       </div>
 
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xs overflow-hidden">
-        <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+      {error && assetBundle && (
+        <PageErrorBanner
+          title="Unable to refresh asset registry"
+          message={error}
+          onRetry={load}
+          retrying={refreshing}
+        />
+      )}
+
+      {loading && !assetBundle ? (
+        <PageLoadingPanel label={`Loading asset registry for ${dataMode} mode...`} />
+      ) : error && !assetBundle ? (
+        <PageErrorBanner
+          title={`Could not load assets in ${dataMode} mode`}
+          message={error}
+          onRetry={load}
+          blocking
+        />
+      ) : (
+      <div className="bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden">
+        <div className="p-4 border-b border-slate-200 flex items-center justify-between gap-3">
           <div className="relative max-w-xs w-full">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
@@ -345,18 +391,19 @@ export const AssetsPage: React.FC = () => {
               placeholder="Search assets, beacons, zones..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="w-full pl-9 pr-3 py-1.5 text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 rounded-lg"
+              className="w-full pl-9 pr-3 py-1.5 text-sm border border-slate-200 bg-white text-slate-900 rounded-lg"
             />
           </div>
-          <span className="text-xs font-mono text-slate-500 dark:text-slate-400">{filtered.length} registered assets</span>
+          <span className="text-xs font-mono text-slate-500">
+            {filtered.length} registered assets
+            {refreshing ? ' · Refreshing…' : ''}
+          </span>
         </div>
 
-        {loading ? (
-          <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">Loading asset registry...</div>
-        ) : filtered.length === 0 ? (
+        {filtered.length === 0 ? (
           <div className="p-10 text-center space-y-2">
-            <div className="text-sm font-medium text-slate-700 dark:text-slate-300">No assets registered in {dataMode} mode</div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">Add a cart or tote manually or import a WMS/ASN manifest to bind BLE beacons.</p>
+            <div className="text-sm font-medium text-slate-700">Confirmed empty: no assets registered in {dataMode} mode</div>
+            <p className="text-xs text-slate-500">Add a cart or tote manually or import a WMS/ASN manifest to bind BLE beacons.</p>
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -385,40 +432,48 @@ export const AssetsPage: React.FC = () => {
                     <td className="py-2.5 px-3 font-mono text-slate-700 dark:text-slate-300">{a.beacon_id || 'Unassigned'}</td>
                     <td className="py-2.5 px-3 text-slate-800 dark:text-slate-200">{a.current_zone_name || 'Unobserved'}</td>
                     <td className="py-2.5 px-3">
-                      <StatusLabel label={a.confidence_category || 'Needs Check'} />
+                      <ConfidenceBadge
+                        category={a.confidence_category}
+                        score={a.zone_confidence}
+                        uncertaintyReason={a.uncertainty_reason}
+                      />
                     </td>
                     <td className="py-2.5 px-3">
                       <StatusLabel label={a.workflow_status} />
                     </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
                       {a.battery_level !== null ? `${a.battery_level}%` : '—'}
                     </td>
-                    <td className="py-2.5 px-3 font-mono text-slate-500 dark:text-slate-400">{formatRelativeAge(a.last_seen_utc)}</td>
+                    <td className="py-2.5 px-3 font-mono text-slate-500">{formatRelativeAge(a.last_seen_utc)}</td>
                     <td className="py-2.5 px-3">
                       <StatusLabel label={a.anomaly_status} />
                     </td>
                     <td className="py-2.5 px-4 text-right whitespace-nowrap">
                       <button
                         onClick={() => setSelectedAssetId(a.asset_id)}
-                        className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-blue-700 dark:hover:text-blue-400 rounded"
+                        className="p-1.5 text-slate-500 hover:text-blue-700 rounded"
                         title="View Asset Details"
                       >
                         <Eye className="w-3.5 h-3.5" />
                       </button>
-                      <button
-                        onClick={() => openEdit(a)}
-                        className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 rounded"
-                        title="Edit Asset"
-                      >
-                        <Edit2 className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        onClick={() => handleDelete(a)}
-                        className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-red-700 dark:hover:text-red-400 rounded"
-                        title="Delete Asset"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      {canManageAssets && (
+                        <>
+                          <button
+                            onClick={() => openEdit(a)}
+                            className="p-1.5 text-slate-500 hover:text-slate-900 rounded"
+                            title="Edit Asset"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => handleDelete(a)}
+                            className="p-1.5 text-slate-500 hover:text-red-700 rounded"
+                            title="Delete Asset"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -427,6 +482,7 @@ export const AssetsPage: React.FC = () => {
           </div>
         )}
       </div>
+      )}
 
       {/* WMS / ASN Import Modal */}
       {showImportModal && (

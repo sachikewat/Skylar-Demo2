@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "node --test tests/phase1-security.test.ts tests/d2-requirements.test.ts"
+    "test": "node --test tests/phase1-security.test.ts tests/d2-requirements.test.ts tests/d2-review-fixes.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

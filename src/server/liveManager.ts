@@ -12,6 +12,7 @@ import {
 } from './analytics.ts';
 import { normalizeGaoIngestion } from './gaoAdapter.ts';
 import { realtimeHub } from './realtime.ts';
+import { getSystemStatusSummary } from './statusService.ts';
 
 interface LiveGatewayRow {
   id: number;
@@ -126,58 +127,11 @@ class LiveGatewayManager {
 
   private checkStaleLiveDevices() {
     const globalStaleSec = this.getSettingNumber('data.staleThresholdSec', 30);
-    const globalOfflineSec = this.getSettingNumber('data.gatewayOfflineSec', 45);
     const nowMs = Date.now();
 
-    const liveGateways = db
-      .prepare("SELECT * FROM gateways WHERE data_mode = 'LIVE'")
-      .all() as LiveGatewayRow[];
-
-    for (const gw of liveGateways) {
-      const upper = gw.status.toUpperCase();
-      // Only ONLINE gateways should transition to OFFLINE on heartbeat timeout;
-      // CONNECTING / ERROR / UNKNOWN / OFFLINE states must not be overwritten by stale timestamps.
-      if (upper !== 'ONLINE') continue;
-
-      const lastHeartbeatMs = gw.last_heartbeat_utc ? new Date(gw.last_heartbeat_utc).getTime() : 0;
-      const lastDataMs = gw.last_data_utc ? new Date(gw.last_data_utc).getTime() : 0;
-      const latestMs = Math.max(lastHeartbeatMs, lastDataMs);
-
-      const gwHeartbeatSec = Math.max(10, Math.round((gw.heartbeat_interval_ms || 15000) / 1000));
-      const effectiveOfflineSec = Math.max(globalOfflineSec, gwHeartbeatSec * 3);
-
-      if (latestMs > 0) {
-        const ageSec = (nowMs - latestMs) / 1000;
-        if (ageSec > effectiveOfflineSec) {
-          const pushHint =
-            gw.protocol === 'HTTP_REST' && !gw.http_endpoint
-              ? ` Send hardware POST packets to /api/live/gao/ingest/${gw.gateway_id} or /api/live/gao/heartbeat/${gw.gateway_id}.`
-              : '';
-          const msg = `No heartbeat or data received for ${Math.round(ageSec)}s (timeout ${effectiveOfflineSec}s).${pushHint}`;
-          db.prepare(
-            "UPDATE gateways SET status = 'OFFLINE', last_error_utc = ?, connection_error = ? WHERE gateway_id = ? AND data_mode = 'LIVE'"
-          ).run(new Date().toISOString(), msg, gw.gateway_id);
-          logGatewayEvent({
-            gatewayId: gw.gateway_id,
-            eventType: 'HEARTBEAT_TIMEOUT',
-            status: 'OFFLINE',
-            message: msg,
-            dataMode: 'LIVE',
-          });
-          createAlertWithCooldown({
-            alertType: 'Gateway Disconnected',
-            severity: 'High',
-            title: `Live Gateway Offline: ${gw.gateway_id}`,
-            message: `No heartbeat received from ${gw.name} (${gw.gateway_id}) in ${Math.round(ageSec)} seconds.`,
-            triggerCondition: `Heartbeat silence >= ${effectiveOfflineSec}s`,
-            gatewayId: gw.gateway_id,
-            cooldownKey: `live_gw_offline:${gw.gateway_id}`,
-            dataMode: 'LIVE',
-          });
-          realtimeHub.broadcast('gateway:status', { gateway_id: gw.gateway_id, status: 'OFFLINE' }, 'LIVE');
-        }
-      }
-    }
+    // Delegate gateway heartbeat timeout transitions and uptime alerts to the single
+    // authoritative statusService so uptime alerts and the system badge never diverge.
+    getSystemStatusSummary('LIVE', true);
 
     // Check stale live beacons
     const liveBeacons = db

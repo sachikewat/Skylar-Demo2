@@ -22,6 +22,7 @@ export type NavPageId =
   | 'anomalies'
   | 'eta'
   | 'congestion'
+  | 'forecast-performance'
   | 'reports'
   | 'events'
   | 'explorer'
@@ -209,23 +210,41 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setRefreshTick((t) => t + 1);
   }, []);
 
-  const refreshSimulator = useCallback(async () => {
-    if (getApiMode() !== 'DEMO') {
-      setSimulator(null);
+  const statusSeqRef = useRef(0);
+  const simSeqRef = useRef(0);
+  const alertsSeqRef = useRef(0);
+
+  const refreshSimulator = useCallback(async (targetMode?: DataMode) => {
+    const modeAtCall = targetMode ?? getApiMode();
+    const seq = ++simSeqRef.current;
+    if (modeAtCall !== 'DEMO') {
+      if (seq === simSeqRef.current) setSimulator(null);
       return;
     }
     try {
-      const res = await apiFetch<{ simulator: SimulatorStatus | null }>('/api/simulator/status');
+      const res = await apiFetch<{ simulator: SimulatorStatus | null }>('/api/simulator/status', {
+        modeOverride: modeAtCall,
+      });
+      if (seq !== simSeqRef.current || getApiMode() !== modeAtCall) return;
       setSimulator(res.simulator || null);
     } catch {
-      setSimulator(null);
+      if (seq === simSeqRef.current && getApiMode() === modeAtCall) {
+        setSimulator(null);
+      }
     }
   }, []);
 
-  const refreshSystemStatus = useCallback(async () => {
+  const refreshSystemStatus = useCallback(async (targetMode?: DataMode) => {
     if (!getApiToken()) return;
+    const modeAtCall = targetMode ?? getApiMode();
+    const seq = ++statusSeqRef.current;
     try {
-      const res = await apiFetch<SystemStatusSummary>('/api/system/status');
+      const res = await apiFetch<SystemStatusSummary>('/api/system/status', {
+        modeOverride: modeAtCall,
+      });
+      if (seq !== statusSeqRef.current || getApiMode() !== modeAtCall || res.data_mode !== modeAtCall) {
+        return;
+      }
       setSystemStatus(res);
     } catch {
       // Transient fetch errors handled cleanly on next interval
@@ -414,9 +433,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const syncAlerts = useCallback(
     async (modeAtCall: DataMode) => {
+      const seq = ++alertsSeqRef.current;
       try {
-        const res = await apiFetch<{ alerts: AlertItem[] }>('/api/alerts');
-        if (getApiMode() !== modeAtCall) return;
+        const res = await apiFetch<{ alerts: AlertItem[] }>('/api/alerts', {
+          modeOverride: modeAtCall,
+        });
+        if (seq !== alertsSeqRef.current || getApiMode() !== modeAtCall) return;
         const activeAlerts = res.alerts.filter((a) => a.status === 'Active');
         setOpenAlertsCount(activeAlerts.length);
 
@@ -442,6 +464,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Keep open alert count, unified device status, and simulator synced
   useEffect(() => {
     if (!user) {
+      statusSeqRef.current += 1;
+      simSeqRef.current += 1;
+      alertsSeqRef.current += 1;
       seenAlertUidsRef.current = { LIVE: new Set(), DEMO: new Set() };
       seededModesRef.current = { LIVE: false, DEMO: false };
       seenAnomalyUidsRef.current.clear();
@@ -449,16 +474,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return;
     }
     void syncAlerts(dataMode);
-    void refreshSystemStatus();
-    void refreshSimulator();
+    void refreshSystemStatus(dataMode);
+    void refreshSimulator(dataMode);
   }, [user, dataMode, refreshTick, syncAlerts, refreshSystemStatus, refreshSimulator]);
 
   // Periodic background health, heartbeat freshness, and alert sync every 8s
   useEffect(() => {
     if (!user) return;
     const timer = setInterval(() => {
-      void refreshSystemStatus();
-      void syncAlerts(getApiMode());
+      const activeMode = getApiMode();
+      void refreshSystemStatus(activeMode);
+      void syncAlerts(activeMode);
     }, 8000);
     return () => clearInterval(timer);
   }, [user, dataMode, refreshSystemStatus, syncAlerts]);
@@ -466,11 +492,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const requestModeSwitch = useCallback(
     (next: DataMode) => {
       const apply = () => {
+        // Invalidate any in-flight responses from the previous mode immediately
+        statusSeqRef.current += 1;
+        simSeqRef.current += 1;
+        alertsSeqRef.current += 1;
         setApiMode(next);
+        setSystemStatus(null);
+        setOpenAlertsCount(0);
+        if (next !== 'DEMO') {
+          setSimulator(null);
+        }
         setDataModeState(next);
         setRefreshTick((t) => t + 1);
-        void refreshSystemStatus();
-        void refreshSimulator();
         notify(
           next === 'DEMO' ? 'warning' : 'info',
           next === 'DEMO'
@@ -480,7 +513,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
       apply();
     },
-    [notify, refreshSimulator, refreshSystemStatus]
+    [notify]
   );
 
   const storeBrowserCredential = async (id: string, password: string, name?: string) => {

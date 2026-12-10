@@ -19,15 +19,16 @@ import {
 } from 'lucide-react';
 import { apiFetch, formatLocalTime, formatRelativeAge } from '../lib/api.js';
 import { useApp } from '../context/AppContext.js';
-import { StatusLabel } from '../components/StatusBadge.js';
+import { PageErrorBanner, PageLoadingPanel, StatusLabel } from '../components/StatusBadge.js';
+import { useModeData } from '../lib/useModeData.js';
+import { hasPermission } from '../lib/permissions.js';
 import type { Gateway, GatewayConnectionLog, GatewayProtocol, Zone } from '../types/index.js';
 
 type HardwarePreset = 'gao_http' | 'gao_mqtt' | 'gao_ws' | 'custom';
 
 export const GatewaysPage: React.FC = () => {
-  const { dataMode, refreshTick, notify, confirmAction } = useApp();
-  const [gateways, setGateways] = useState<Gateway[]>([]);
-  const [zones, setZones] = useState<Zone[]>([]);
+  const { dataMode, refreshTick, notify, confirmAction, user } = useApp();
+  const canManageGateways = hasPermission(user, 'write:gateways');
   const [showModal, setShowModal] = useState(false);
   const [editingGatewayId, setEditingGatewayId] = useState<string | null>(null);
   const [preset, setPreset] = useState<HardwarePreset>('gao_http');
@@ -83,39 +84,62 @@ export const GatewaysPage: React.FC = () => {
       ? `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}`
       : 'wss://your-host';
 
-  const load = useCallback(async () => {
+  const fetchGatewaysAndZones = useCallback(async (mode: 'LIVE' | 'DEMO') => {
     const [gRes, zRes] = await Promise.all([
-      apiFetch<{ gateways: Gateway[] }>('/api/gateways'),
-      apiFetch<{ zones: Zone[] }>('/api/zones'),
+      apiFetch<{ gateways: Gateway[] }>('/api/gateways', { modeOverride: mode }),
+      apiFetch<{ zones: Zone[] }>('/api/zones', { modeOverride: mode }),
     ]);
-    const nextGateways = Array.isArray(gRes?.gateways) ? gRes.gateways : [];
-    const nextZones = Array.isArray(zRes?.zones) ? zRes.zones : [];
-    setGateways(nextGateways);
-    setZones(nextZones);
-    if (nextGateways.length > 0 && testTargetGw === 'GW-GAO-01') {
-      const exists = nextGateways.some((g) => g.gateway_id === 'GW-GAO-01');
-      if (!exists) {
-        setTestTargetGw(nextGateways[0].gateway_id);
-      }
-    }
-  }, [testTargetGw]);
+    return {
+      gateways: Array.isArray(gRes?.gateways) ? gRes.gateways : [],
+      zones: Array.isArray(zRes?.zones) ? zRes.zones : [],
+    };
+  }, []);
+
+  const {
+    data: gwBundle,
+    loading,
+    refreshing,
+    error,
+    reload: load,
+  } = useModeData(fetchGatewaysAndZones, {
+    dataMode,
+    refreshTick,
+  });
+
+  const gateways = gwBundle?.gateways ?? [];
+  const zones = gwBundle?.zones ?? [];
 
   useEffect(() => {
-    load().catch(() => {});
-  }, [dataMode, refreshTick, load]);
+    setDetailGw(null);
+  }, [dataMode]);
+
+  useEffect(() => {
+    if (gateways.length > 0 && testTargetGw === 'GW-GAO-01') {
+      const exists = gateways.some((g) => g.gateway_id === 'GW-GAO-01');
+      if (!exists) {
+        setTestTargetGw(gateways[0].gateway_id);
+      }
+    }
+  }, [gateways, testTargetGw]);
 
   useEffect(() => {
     if (detailGw?.gateway.gateway_id && refreshTick > 0) {
+      let cancelled = false;
       apiFetch<{
         gateway: Gateway;
         recentObservations: Array<Record<string, unknown>>;
         detectedBeacons: Array<Record<string, unknown>>;
         connectionLogs: GatewayConnectionLog[];
-      }>(`/api/gateways/${detailGw.gateway.gateway_id}/details`)
-        .then(setDetailGw)
+      }>(`/api/gateways/${detailGw.gateway.gateway_id}/details`, { modeOverride: dataMode })
+        .then((res) => {
+          if (!cancelled) setDetailGw(res);
+        })
         .catch(() => {});
+      return () => {
+        cancelled = true;
+      };
     }
-  }, [refreshTick, detailGw?.gateway.gateway_id]);
+  }, [refreshTick, dataMode, detailGw?.gateway.gateway_id]);
 
   const applyPreset = (next: HardwarePreset) => {
     setPreset(next);
@@ -422,26 +446,54 @@ export const GatewaysPage: React.FC = () => {
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">Physical Gateways</h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400">
+          <h1 className="text-xl font-bold text-slate-900">Physical Gateways</h1>
+          <p className="text-sm text-slate-500">
             Assign gateways to zones and manage hardware connections · {onlineCount} Online · {offlineOrErrCount} Offline/Unverified ({dataMode})
+            {refreshing && <span className="ml-2 text-xs text-slate-400">Refreshing…</span>}
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            onClick={() => openPresetModal('gao_http')}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 hover:bg-blue-100 dark:hover:bg-blue-900/60 rounded-lg"
-          >
-            <Radio className="w-3.5 h-3.5" /> Connect GAO Gateway
-          </button>
-          <button
-            onClick={() => openPresetModal('custom')}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg"
-          >
-            <Plus className="w-3.5 h-3.5" /> Add Gateway
-          </button>
-        </div>
+        {canManageGateways ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={() => openPresetModal('gao_http')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg"
+            >
+              <Radio className="w-3.5 h-3.5" /> Connect GAO Gateway
+            </button>
+            <button
+              onClick={() => openPresetModal('custom')}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg"
+            >
+              <Plus className="w-3.5 h-3.5" /> Add Gateway
+            </button>
+          </div>
+        ) : (
+          <span className="text-xs text-slate-500 bg-slate-100 border border-slate-200 px-2.5 py-1.5 rounded-lg">
+            Read-only view ({user?.role_name || 'Viewer'} role)
+          </span>
+        )}
       </div>
+
+      {error && gwBundle && (
+        <PageErrorBanner
+          title="Unable to refresh gateway telemetry"
+          message={error}
+          onRetry={load}
+          retrying={refreshing}
+        />
+      )}
+
+      {loading && !gwBundle ? (
+        <PageLoadingPanel label={`Loading physical gateways for ${dataMode} mode...`} />
+      ) : error && !gwBundle ? (
+        <PageErrorBanner
+          title={`Could not load gateways in ${dataMode} mode`}
+          message={error}
+          onRetry={load}
+          blocking
+        />
+      ) : (
+        <>
 
       {/* GAO BLE Gateway Quick-Connect & Diagnostic Packet Verifier (Visible in LIVE mode) */}
       {dataMode === 'LIVE' && (
@@ -697,13 +749,15 @@ export const GatewaysPage: React.FC = () => {
                     )}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => openPresetModal('gao_http', z)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg shrink-0"
-                >
-                  <Plus className="w-3 h-3" /> Add to {z.name}
-                </button>
+                {canManageGateways && (
+                  <button
+                    type="button"
+                    onClick={() => openPresetModal('gao_http', z)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium border border-slate-200 text-slate-700 hover:bg-slate-100 rounded-lg shrink-0"
+                  >
+                    <Plus className="w-3 h-3" /> Add to {z.name}
+                  </button>
+                )}
               </div>
             );
           })}
@@ -799,49 +853,57 @@ export const GatewaysPage: React.FC = () => {
                         <div className="text-[11px] text-slate-400">{g.obs_per_min}/min</div>
                       </td>
                       <td className="py-2.5 px-4 text-right whitespace-nowrap space-x-1">
-                        <button
-                          onClick={() => testConn(g.gateway_id)}
-                          className="px-2 py-1 text-[11px] font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded hover:bg-slate-100 dark:hover:bg-slate-800"
-                          title="Test Connection"
-                        >
-                          <Activity className="w-3 h-3 inline mr-1" />Test
-                        </button>
-                        {isOnline ? (
-                          <button
-                            onClick={() => disconnectGw(g.gateway_id)}
-                            className="px-2 py-1 text-[11px] font-medium border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 rounded hover:bg-amber-50 dark:hover:bg-amber-950/40"
-                          >
-                            <Unplug className="w-3 h-3 inline mr-1" />Disconnect
-                          </button>
-                        ) : (
-                          <button
-                            onClick={() => connectGw(g.gateway_id)}
-                            className="px-2 py-1 text-[11px] font-medium border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-400 rounded hover:bg-blue-50 dark:hover:bg-blue-950/40"
-                          >
-                            <Plug className="w-3 h-3 inline mr-1" />Connect
-                          </button>
+                        {canManageGateways && (
+                          <>
+                            <button
+                              onClick={() => testConn(g.gateway_id)}
+                              className="px-2 py-1 text-[11px] font-medium border border-slate-200 text-slate-700 rounded hover:bg-slate-100"
+                              title="Test Connection"
+                            >
+                              <Activity className="w-3 h-3 inline mr-1" />Test
+                            </button>
+                            {isOnline ? (
+                              <button
+                                onClick={() => disconnectGw(g.gateway_id)}
+                                className="px-2 py-1 text-[11px] font-medium border border-amber-200 text-amber-800 rounded hover:bg-amber-50"
+                              >
+                                <Unplug className="w-3 h-3 inline mr-1" />Disconnect
+                              </button>
+                            ) : (
+                              <button
+                                onClick={() => connectGw(g.gateway_id)}
+                                className="px-2 py-1 text-[11px] font-medium border border-blue-200 text-blue-700 rounded hover:bg-blue-50"
+                              >
+                                <Plug className="w-3 h-3 inline mr-1" />Connect
+                              </button>
+                            )}
+                          </>
                         )}
                         <button
                           onClick={() => inspectGw(g.gateway_id)}
-                          className="p-1 text-slate-500 dark:text-slate-400 hover:text-blue-700 dark:hover:text-blue-400"
+                          className="p-1 text-slate-500 hover:text-blue-700"
                           title="Diagnostics & Connection Log"
                         >
                           <Eye className="w-3.5 h-3.5 inline" />
                         </button>
-                        <button
-                          onClick={() => openEditModal(g)}
-                          className="p-1 text-slate-500 dark:text-slate-400 hover:text-blue-700 dark:hover:text-blue-400"
-                          title="Edit Gateway"
-                        >
-                          <Pencil className="w-3.5 h-3.5 inline" />
-                        </button>
-                        <button
-                          onClick={() => removeGw(g.gateway_id)}
-                          className="p-1 text-slate-500 dark:text-slate-400 hover:text-red-700 dark:hover:text-red-400"
-                          title="Remove Gateway"
-                        >
-                          <Trash2 className="w-3.5 h-3.5 inline" />
-                        </button>
+                        {canManageGateways && (
+                          <>
+                            <button
+                              onClick={() => openEditModal(g)}
+                              className="p-1 text-slate-500 hover:text-blue-700"
+                              title="Edit Gateway"
+                            >
+                              <Pencil className="w-3.5 h-3.5 inline" />
+                            </button>
+                            <button
+                              onClick={() => removeGw(g.gateway_id)}
+                              className="p-1 text-slate-500 hover:text-red-700"
+                              title="Remove Gateway"
+                            >
+                              <Trash2 className="w-3.5 h-3.5 inline" />
+                            </button>
+                          </>
+                        )}
                       </td>
                     </tr>
                   );
@@ -868,25 +930,29 @@ export const GatewaysPage: React.FC = () => {
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                onClick={() => testConn(detailGw.gateway.gateway_id)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium border border-slate-200 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                <Activity className="w-3.5 h-3.5" /> Test Connection
-              </button>
-              <button
-                onClick={() => testHeartbeat(detailGw.gateway.gateway_id)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium border border-slate-200 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                <HeartPulse className="w-3.5 h-3.5" /> Test Heartbeat
-              </button>
-              <button
-                onClick={() => reconnectGw(detailGw.gateway.gateway_id)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg"
-              >
-                <RefreshCw className="w-3.5 h-3.5" /> Manual Reconnect
-              </button>
-              <button onClick={() => setDetailGw(null)} className="p-1 text-slate-400 dark:text-slate-500 hover:text-slate-800 dark:hover:text-slate-200">
+              {canManageGateways && (
+                <>
+                  <button
+                    onClick={() => testConn(detailGw.gateway.gateway_id)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium border border-slate-200 rounded-lg text-slate-700 hover:bg-slate-100"
+                  >
+                    <Activity className="w-3.5 h-3.5" /> Test Connection
+                  </button>
+                  <button
+                    onClick={() => testHeartbeat(detailGw.gateway.gateway_id)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium border border-slate-200 rounded-lg text-slate-700 hover:bg-slate-100"
+                  >
+                    <HeartPulse className="w-3.5 h-3.5" /> Test Heartbeat
+                  </button>
+                  <button
+                    onClick={() => reconnectGw(detailGw.gateway.gateway_id)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" /> Manual Reconnect
+                  </button>
+                </>
+              )}
+              <button onClick={() => setDetailGw(null)} className="p-1 text-slate-400 hover:text-slate-800" aria-label="Close gateway diagnostics">
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -1245,6 +1311,8 @@ export const GatewaysPage: React.FC = () => {
         </div>
         );
       })()}
+        </>
+      )}
     </div>
   );
 };

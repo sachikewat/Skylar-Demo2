@@ -1,4 +1,3 @@
-import { jsPDF } from 'jspdf';
 import type { DataMode } from '../types/index.js';
 
 let authToken: string | null = localStorage.getItem('ble_auth_token');
@@ -170,7 +169,8 @@ export function exportRowsToCsv(filename: string, rows: Array<Record<string, unk
   URL.revokeObjectURL(url);
 }
 
-export function exportRowsToPdf(title: string, subtitle: string, rows: Array<Record<string, unknown>>) {
+export async function exportRowsToPdf(title: string, subtitle: string, rows: Array<Record<string, unknown>>) {
+  const { jsPDF } = await import('jspdf');
   const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
   doc.setFontSize(14);
   doc.text(title, 40, 40);

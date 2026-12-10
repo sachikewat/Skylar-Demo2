@@ -10,6 +10,7 @@ import {
   getLatestLiveTagIds,
   getLatestLiveTagSnapshots,
   getLatestLiveTelemetrySummary,
+  getIgnoredGatewayIds,
   isGatewayIgnored,
   isKnownDefaultPassword,
 } from './db.ts';
@@ -588,11 +589,13 @@ export function createApiRouter() {
           )
         : 0;
 
-    // Dwell time by zone from movement_history + current states
+    // Calculate historical dwell for all zones in one database round trip.
+    const historicalDwell = db.prepare(
+      `SELECT from_zone_id, AVG(dwell_in_prev_sec) as avg_d FROM movement_history
+       WHERE data_mode = ? AND dwell_in_prev_sec > 0 GROUP BY from_zone_id`
+    ).all(mode) as Array<{ from_zone_id: number | null; avg_d: number }>;
+    const dwellAverageByZone = new Map(historicalDwell.map((row) => [row.from_zone_id, row.avg_d]));
     const dwellByZone = zones.map((z) => {
-      const hist = db
-        .prepare('SELECT AVG(dwell_in_prev_sec) as avg_d FROM movement_history WHERE from_zone_id = ? AND data_mode = ? AND dwell_in_prev_sec > 0')
-        .get(z.id, mode) as { avg_d: number | null };
       const currInZone = assets.filter((a) => a.current_zone_id === z.id);
       const currAvg =
         currInZone.length > 0
@@ -603,7 +606,7 @@ export function createApiRouter() {
           : 0;
       return {
         zone: String(z.name),
-        avgDwellSec: Math.round(hist.avg_d ?? currAvg),
+        avgDwellSec: Math.round(dwellAverageByZone.get(Number(z.id)) ?? currAvg),
         expectedDwellSec: Number(z.expected_dwell_sec),
         assetCount: currInZone.length,
       };
@@ -640,9 +643,10 @@ export function createApiRouter() {
       )
       .all(mode) as Array<Record<string, unknown>>;
 
+    const ignoredGateways = new Set(mode === 'LIVE' && rawRecentObs.length > 0 ? getIgnoredGatewayIds() : []);
     const recentObservations = rawRecentObs
       .filter((o) => {
-        if (mode === 'LIVE' && isGatewayIgnored(String(o.gateway_id))) return false;
+        if (isGatewayIgnored(String(o.gateway_id), ignoredGateways)) return false;
         if (latestSummary?.gatewayId && String(o.gateway_id) !== latestSummary.gatewayId) return false;
         if (latestTagIds && latestTagIds.size > 0 && !latestTagIds.has(String(o.beacon_id))) return false;
         return true;
@@ -682,13 +686,16 @@ export function createApiRouter() {
     };
 
     const systemStatus = getSystemStatusSummary(mode);
-    const onboarding = getOnboardingStatus(mode);
+    const onboarding = getOnboardingStatus(mode, systemStatus);
     const markovSummary = initializeMarkovModel(mode);
-    const observationCount = (
-      db
-        .prepare('SELECT COUNT(*) as c FROM raw_ble_observations WHERE data_mode = ? AND is_duplicate = 0')
-        .get(mode) as { c: number }
-    ).c;
+    const obsWindow = db
+      .prepare(
+        `SELECT COUNT(*) as sample_size, MIN(ts_utc) as min_ts, MAX(ts_utc) as max_ts
+         FROM raw_ble_observations
+         WHERE data_mode = ? AND is_duplicate = 0`
+      )
+      .get(mode) as { sample_size: number; min_ts: string | null; max_ts: string | null };
+    const observationCount = obsWindow.sample_size;
 
     const calculatedAtUtc = new Date().toISOString();
     const dataSource = mode === 'DEMO' ? 'SIMULATED' : 'REAL';
@@ -748,14 +755,6 @@ export function createApiRouter() {
       .map((e) => String(e.ts_utc || ''))
       .filter(Boolean)
       .sort();
-    const obsWindow = db
-      .prepare(
-        `SELECT MIN(ts_utc) as min_ts, MAX(ts_utc) as max_ts
-         FROM raw_ble_observations
-         WHERE data_mode = ? AND is_duplicate = 0`
-      )
-      .get(mode) as { min_ts: string | null; max_ts: string | null };
-
     const totalAnomaliesCount = (
       db.prepare('SELECT COUNT(*) as c FROM anomalies WHERE data_mode = ?').get(mode) as { c: number }
     ).c;
@@ -2674,7 +2673,7 @@ export function createApiRouter() {
         ...a,
         severity: normalizeSeverity(String(a.severity || 'Low')),
       })),
-      systemStatus: getSystemStatusSummary(mode, false),
+      ...(req.query.includeStatus === 'false' ? {} : { systemStatus: getSystemStatusSummary(mode, false) }),
     });
   });
 

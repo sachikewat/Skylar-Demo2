@@ -865,6 +865,8 @@ export function runMigrations() {
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_gw_zones_zone ON gateway_zones(zone_id, data_mode);
     CREATE INDEX IF NOT EXISTS idx_gw_zones_gw ON gateway_zones(gateway_id, data_mode);
+    CREATE INDEX IF NOT EXISTS idx_raw_ble_gw_latest ON raw_ble_observations(gateway_id, data_mode, ts_utc DESC, id DESC)
+      WHERE is_duplicate = 0 AND is_test_packet = 0 AND is_out_of_order = 0;
   `);
 
   // Backfill legacy single-zone gateways.assigned_zone_id into gateway_zones
@@ -977,10 +979,10 @@ export function getIgnoredGatewayIds(): string[] {
   }
 }
 
-export function isGatewayIgnored(gatewayId: string): boolean {
+export function isGatewayIgnored(gatewayId: string, ignoredGatewayIds?: ReadonlySet<string>): boolean {
   const key = normalizeGwKey(gatewayId);
   if (!key) return false;
-  return getIgnoredGatewayIds().includes(key);
+  return ignoredGatewayIds ? ignoredGatewayIds.has(key) : getIgnoredGatewayIds().includes(key);
 }
 
 export function addIgnoredGatewayId(gatewayId: string): void {

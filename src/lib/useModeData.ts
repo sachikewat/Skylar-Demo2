@@ -62,12 +62,24 @@ export function useModeData<T>(
   });
 
   const seqRef = useRef(0);
+  const inFlight = useRef<{ seq: number; mode: DataMode; signature: string; refreshQueued: boolean } | null>(null);
+
+  useEffect(() => () => {
+    seqRef.current += 1;
+    inFlight.current = null;
+  }, []);
   const fetcherRef = useRef(fetcher);
   fetcherRef.current = fetcher;
 
   const execute = useCallback(
-    async (modeAtCall: DataMode, isModeChange: boolean) => {
+    async (modeAtCall: DataMode, isModeChange: boolean, signature: string, background = false): Promise<void> => {
+      const pending = inFlight.current;
+      if (background && pending?.mode === modeAtCall && pending.signature === signature) {
+        pending.refreshQueued = true;
+        return;
+      }
       const seq = ++seqRef.current;
+      inFlight.current = { seq, mode: modeAtCall, signature, refreshQueued: false };
       setState((prev) => {
         const sameModeWithData = !isModeChange && prev.loadedMode === modeAtCall && prev.data !== null;
         if (sameModeWithData) {
@@ -106,6 +118,14 @@ export function useModeData<T>(
           refreshing: false,
           error: message,
         }));
+      } finally {
+        const current = inFlight.current;
+        if (current?.seq === seq) {
+          inFlight.current = null;
+          if (current.refreshQueued && getApiMode() === modeAtCall) {
+            void execute(modeAtCall, false, signature, true);
+          }
+        }
       }
     },
     []
@@ -117,13 +137,13 @@ export function useModeData<T>(
   useEffect(() => {
     const modeChanged = prevModeRef.current !== null && prevModeRef.current !== dataMode;
     prevModeRef.current = dataMode;
-    void execute(dataMode, modeChanged);
+    void execute(dataMode, modeChanged, depsSignature, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dataMode, refreshTick, depsSignature, execute]);
 
   const reload = useCallback(async () => {
-    await execute(dataMode, false);
-  }, [dataMode, execute]);
+    await execute(dataMode, false, depsSignature);
+  }, [dataMode, depsSignature, execute]);
 
   const hasDataForMode = state.loadedMode === dataMode && state.data !== null;
 

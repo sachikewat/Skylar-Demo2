@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { lazy } from 'react';
 import {
   ShieldAlert,
   Clock,
@@ -15,19 +15,19 @@ import {
   BarChart3,
 } from 'lucide-react';
 import { useApp, type NavPageId } from '../context/AppContext.js';
-import { AnomaliesPage } from './AnomaliesPage.js';
-import { EtaPage } from './EtaPage.js';
-import { CongestionPage } from './CongestionPage.js';
-import { ForecastPerformancePage } from './ForecastPerformancePage.js';
-import { GatewaysPage } from './GatewaysPage.js';
-import { GatewayApiMonitorPage } from './GatewayApiMonitorPage.js';
-import { AssetsPage } from './AssetsPage.js';
-import { BeaconsPage } from './BeaconsPage.js';
-import { ZonesPage } from './ZonesPage.js';
-import { WorkflowsPage } from './WorkflowsPage.js';
-import { EventsPage } from './EventsPage.js';
-import { ExplorerPage } from './ExplorerPage.js';
-import { NotificationsPage } from './NotificationsPage.js';
+const AnomaliesPage = lazy(() => import('./AnomaliesPage.js').then((m) => ({ default: m.AnomaliesPage })));
+const EtaPage = lazy(() => import('./EtaPage.js').then((m) => ({ default: m.EtaPage })));
+const CongestionPage = lazy(() => import('./CongestionPage.js').then((m) => ({ default: m.CongestionPage })));
+const ForecastPerformancePage = lazy(() => import('./ForecastPerformancePage.js').then((m) => ({ default: m.ForecastPerformancePage })));
+const GatewaysPage = lazy(() => import('./GatewaysPage.js').then((m) => ({ default: m.GatewaysPage })));
+const GatewayApiMonitorPage = lazy(() => import('./GatewayApiMonitorPage.js').then((m) => ({ default: m.GatewayApiMonitorPage })));
+const AssetsPage = lazy(() => import('./AssetsPage.js').then((m) => ({ default: m.AssetsPage })));
+const BeaconsPage = lazy(() => import('./BeaconsPage.js').then((m) => ({ default: m.BeaconsPage })));
+const ZonesPage = lazy(() => import('./ZonesPage.js').then((m) => ({ default: m.ZonesPage })));
+const WorkflowsPage = lazy(() => import('./WorkflowsPage.js').then((m) => ({ default: m.WorkflowsPage })));
+const EventsPage = lazy(() => import('./EventsPage.js').then((m) => ({ default: m.EventsPage })));
+const ExplorerPage = lazy(() => import('./ExplorerPage.js').then((m) => ({ default: m.ExplorerPage })));
+const NotificationsPage = lazy(() => import('./NotificationsPage.js').then((m) => ({ default: m.NotificationsPage })));
 
 interface TabDef {
   id: NavPageId;

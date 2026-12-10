@@ -168,7 +168,13 @@ async function bootstrap() {
     });
     app.use(vite.middlewares);
   } else {
-    app.use(express.static(DIST_DIR));
+    app.use(express.static(DIST_DIR, {
+      setHeaders(res, assetPath) {
+        if (path.dirname(assetPath) === path.join(DIST_DIR, 'assets') && /-[\w-]{8}\.(?:js|css)$/.test(assetPath)) {
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        }
+      },
+    }));
     app.get('*', (_req, res, next) => {
       if (!fs.existsSync(DIST_INDEX)) {
         res.status(503).send('Application build is in progress. Please retry in a moment.');

@@ -1,17 +1,15 @@
-import React from 'react';
+import React, { lazy, Suspense } from 'react';
 import { AppProvider, useApp } from './context/AppContext.js';
 import { Layout } from './components/Layout.js';
 import { LoginPage } from './pages/LoginPage.js';
 import { OverviewPage } from './pages/OverviewPage.js';
-import { LiveTrackingPage } from './pages/LiveTrackingPage.js';
-import {
-  InsightsHubPage,
-  GatewaysHubPage,
-  RegistryHubPage,
-  HistoryHubPage,
-} from './pages/HubPages.js';
-import { ReportsPage } from './pages/ReportsPage.js';
-import { SettingsPage } from './pages/SettingsPage.js';
+const LiveTrackingPage = lazy(() => import('./pages/LiveTrackingPage.js').then((m) => ({ default: m.LiveTrackingPage })));
+const InsightsHubPage = lazy(() => import('./pages/HubPages.js').then((m) => ({ default: m.InsightsHubPage })));
+const GatewaysHubPage = lazy(() => import('./pages/HubPages.js').then((m) => ({ default: m.GatewaysHubPage })));
+const RegistryHubPage = lazy(() => import('./pages/HubPages.js').then((m) => ({ default: m.RegistryHubPage })));
+const HistoryHubPage = lazy(() => import('./pages/HubPages.js').then((m) => ({ default: m.HistoryHubPage })));
+const ReportsPage = lazy(() => import('./pages/ReportsPage.js').then((m) => ({ default: m.ReportsPage })));
+const SettingsPage = lazy(() => import('./pages/SettingsPage.js').then((m) => ({ default: m.SettingsPage })));
 
 const ActiveView: React.FC = () => {
   const { activePage } = useApp();
@@ -47,8 +45,28 @@ const ActiveView: React.FC = () => {
   }
 };
 
+class PageLoadBoundary extends React.Component<React.PropsWithChildren, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <div className="space-y-3 p-6 text-sm text-slate-700" role="alert">
+        <p>This page could not load.</p>
+        <button type="button" className="font-semibold underline" onClick={() => window.location.reload()}>
+          Reload workspace
+        </button>
+      </div>
+    );
+  }
+}
+
 const RootShell: React.FC = () => {
-  const { user, authLoading } = useApp();
+  const { user, authLoading, activePage } = useApp();
 
   if (authLoading) {
     return (
@@ -64,7 +82,11 @@ const RootShell: React.FC = () => {
 
   return (
     <Layout>
-      <ActiveView />
+      <PageLoadBoundary key={activePage}>
+        <Suspense fallback={<p role="status" className="p-6 text-sm text-slate-600">Loading page…</p>}>
+          <ActiveView />
+        </Suspense>
+      </PageLoadBoundary>
     </Layout>
   );
 };

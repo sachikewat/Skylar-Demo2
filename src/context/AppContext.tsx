@@ -326,11 +326,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     let wsRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 
     const scheduleWsRefresh = () => {
-      if (wsRefreshTimer) return;
+      if (wsRefreshTimer || document.hidden) return;
       wsRefreshTimer = setTimeout(() => {
         wsRefreshTimer = null;
-        if (alive) setRefreshTick((t) => t + 1);
-      }, 350);
+        if (alive && !document.hidden) setRefreshTick((t) => t + 1);
+      }, 2000);
     };
 
     const connect = () => {
@@ -437,10 +437,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
     };
 
+    const refreshWhenVisible = () => {
+      if (!document.hidden) setRefreshTick((t) => t + 1);
+    };
+    document.addEventListener('visibilitychange', refreshWhenVisible);
     connectWsFnRef.current = connect;
     connect();
     return () => {
       alive = false;
+      document.removeEventListener('visibilitychange', refreshWhenVisible);
       connectWsFnRef.current = null;
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (wsRefreshTimer) clearTimeout(wsRefreshTimer);
@@ -456,7 +461,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     async (modeAtCall: DataMode) => {
       const seq = ++alertsSeqRef.current;
       try {
-        const res = await apiFetch<{ alerts: AlertItem[] }>('/api/alerts', {
+        const res = await apiFetch<{ alerts: AlertItem[] }>('/api/alerts?includeStatus=false', {
           modeOverride: modeAtCall,
         });
         if (seq !== alertsSeqRef.current || getApiMode() !== modeAtCall) return;
@@ -503,6 +508,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     if (!user) return;
     const timer = setInterval(() => {
+      if (document.hidden) return;
       const activeMode = getApiMode();
       void refreshSystemStatus(activeMode);
       void syncAlerts(activeMode);

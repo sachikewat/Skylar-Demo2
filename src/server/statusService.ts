@@ -53,13 +53,10 @@ export interface OnboardingStatusReport {
   steps: OnboardingStepStatus[];
 }
 
-function getSettingNumber(key: string, fallback: number): number {
-  const row = db.prepare('SELECT value_json FROM system_settings WHERE key = ?').get(key) as
-    | { value_json: string }
-    | undefined;
-  if (!row) return fallback;
+function parseSettingNumber(value: string | undefined, fallback: number): number {
+  if (value === undefined) return fallback;
   try {
-    const n = Number(JSON.parse(row.value_json));
+    const n = Number(JSON.parse(value));
     return Number.isFinite(n) && n > 0 ? n : fallback;
   } catch {
     return fallback;
@@ -85,15 +82,31 @@ function parseMs(iso: string | null | undefined): number {
  */
 export function getSystemStatusSummary(mode: DataMode, syncStaleGateways = true): SystemStatusSummary {
   const nowMs = Date.now();
-  const staleThresholdSec = getSettingNumber('data.staleThresholdSec', 30);
-  const gatewayOfflineSec = getSettingNumber('data.gatewayOfflineSec', 45);
+  const nowUtc = new Date(nowMs).toISOString();
+  const settings = db
+    .prepare('SELECT key, value_json FROM system_settings WHERE key IN (?, ?)')
+    .all('data.staleThresholdSec', 'data.gatewayOfflineSec') as Array<{ key: string; value_json: string }>;
+  const values = new Map(settings.map(({ key, value_json }) => [key, value_json]));
+  const staleThresholdSec = parseSettingNumber(values.get('data.staleThresholdSec'), 30);
+  const gatewayOfflineSec = parseSettingNumber(values.get('data.gatewayOfflineSec'), 45);
 
-  const allGwRows = db
+  const gwRows = db
     .prepare(
-      `SELECT gateway_id, name, status, last_heartbeat_utc, last_data_utc, heartbeat_interval_ms, connection_error, protocol, http_endpoint
-       FROM gateways WHERE data_mode = ? ORDER BY gateway_id ASC`
+      `SELECT g.gateway_id, g.name, g.status, g.last_heartbeat_utc, g.last_data_utc,
+              g.heartbeat_interval_ms, g.connection_error, g.protocol, g.http_endpoint,
+              packet.ts_utc AS packet_ts_utc, packet.received_at_utc AS packet_received_at_utc
+       FROM gateways g
+       LEFT JOIN raw_ble_observations packet ON packet.id = (
+         SELECT latest.id FROM raw_ble_observations latest
+         WHERE latest.gateway_id = g.gateway_id AND latest.data_mode = g.data_mode
+           AND latest.is_duplicate = 0 AND latest.is_test_packet = 0 AND latest.is_out_of_order = 0
+           AND latest.ts_utc <= ? AND latest.received_at_utc <= ?
+         ORDER BY latest.ts_utc DESC, latest.id DESC LIMIT 1
+       )
+       WHERE g.data_mode = ? AND UPPER(TRIM(COALESCE(g.status, ''))) <> 'DISABLED'
+       ORDER BY g.gateway_id ASC`
     )
-    .all(mode) as Array<{
+    .all(nowUtc, nowUtc, mode) as Array<{
     gateway_id: string;
     name: string;
     status: string;
@@ -103,14 +116,9 @@ export function getSystemStatusSummary(mode: DataMode, syncStaleGateways = true)
     connection_error: string | null;
     protocol: string | null;
     http_endpoint: string | null;
+    packet_ts_utc: string | null;
+    packet_received_at_utc: string | null;
   }>;
-
-  const gwRows = allGwRows.filter((gw) => (gw.status || '').trim().toUpperCase() !== 'DISABLED');
-
-  const nowUtc = new Date(nowMs).toISOString();
-  const latestPacket = db.prepare(`SELECT ts_utc, received_at_utc FROM raw_ble_observations WHERE gateway_id = ? AND data_mode = ?
-    AND is_duplicate = 0 AND is_test_packet = 0 AND is_out_of_order = 0 AND ts_utc <= ? AND received_at_utc <= ?
-    ORDER BY ts_utc DESC, id DESC LIMIT 1`);
   const obsStats = db
     .prepare(
       `SELECT COUNT(*) as total_obs
@@ -130,9 +138,8 @@ export function getSystemStatusSummary(mode: DataMode, syncStaleGateways = true)
   for (const gw of gwRows) {
     const hbMs = parseMs(gw.last_heartbeat_utc);
     const gwDataMs = parseMs(gw.last_data_utc);
-    const packet = latestPacket.get(gw.gateway_id, mode, nowUtc, nowUtc) as { ts_utc: string; received_at_utc: string } | undefined;
-    const packetTsMs = parseMs(packet?.ts_utc);
-    const packetReceiptMs = parseMs(packet?.received_at_utc);
+    const packetTsMs = parseMs(gw.packet_ts_utc);
+    const packetReceiptMs = parseMs(gw.packet_received_at_utc);
     const validHbMs = hbMs > 0 && hbMs <= nowMs ? hbMs : 0;
     const validGwDataMs = gwDataMs > 0 && gwDataMs <= nowMs ? gwDataMs : 0;
     const latestGwMs = Math.max(validHbMs, validGwDataMs);
@@ -224,7 +231,7 @@ export function getSystemStatusSummary(mode: DataMode, syncStaleGateways = true)
       status: effectiveStatus,
       raw_status: gw.status,
       last_heartbeat_utc: gw.last_heartbeat_utc,
-      last_data_utc: packet?.ts_utc ?? null,
+      last_data_utc: gw.packet_ts_utc,
       age_sec: ageSec,
       connection_error: connectionError,
     });
@@ -304,8 +311,10 @@ export function getSystemStatusSummary(mode: DataMode, syncStaleGateways = true)
   };
 }
 
-export function getOnboardingStatus(mode: DataMode): OnboardingStatusReport {
-  const statusSummary = getSystemStatusSummary(mode, false);
+export function getOnboardingStatus(
+  mode: DataMode,
+  statusSummary = getSystemStatusSummary(mode, false)
+): OnboardingStatusReport {
 
   const gwMappedCount = (
     db

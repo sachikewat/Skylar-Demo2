@@ -14,7 +14,7 @@ const REPORT_TYPES = [
 ];
 
 export const ReportsPage: React.FC = () => {
-  const { dataMode } = useApp();
+  const { dataMode, notify } = useApp();
   const [reportType, setReportType] = useState('asset-movement');
   const [assetFilter, setAssetFilter] = useState('ALL');
   const [zoneFilter, setZoneFilter] = useState('ALL');
@@ -22,6 +22,7 @@ export const ReportsPage: React.FC = () => {
   const [zones, setZones] = useState<Zone[]>([]);
   const [rows, setRows] = useState<Array<Record<string, unknown>>>([]);
   const [generatedAt, setGeneratedAt] = useState('');
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   useEffect(() => {
     Promise.all([
@@ -50,6 +51,17 @@ export const ReportsPage: React.FC = () => {
   const activeLabel = REPORT_TYPES.find((r) => r.id === reportType)?.label || reportType;
   const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
 
+  const downloadPdf = async () => {
+    setExportingPdf(true);
+    try {
+      await exportRowsToPdf(`${activeLabel} (${dataMode})`, `Generated ${generatedAt}`, rows);
+    } catch {
+      notify('error', 'The PDF could not be prepared. Try exporting it again.');
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -68,11 +80,11 @@ export const ReportsPage: React.FC = () => {
             <Download className="w-3.5 h-3.5" /> Export CSV
           </button>
           <button
-            disabled={rows.length === 0}
-            onClick={() => exportRowsToPdf(`${activeLabel} (${dataMode})`, `Generated ${generatedAt}`, rows)}
+            disabled={rows.length === 0 || exportingPdf}
+            onClick={downloadPdf}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg disabled:opacity-50"
           >
-            <FileText className="w-3.5 h-3.5" /> Export PDF
+            <FileText className="w-3.5 h-3.5" /> {exportingPdf ? 'Preparing PDF…' : 'Export PDF'}
           </button>
         </div>
       </div>

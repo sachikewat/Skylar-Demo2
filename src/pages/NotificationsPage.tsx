@@ -24,7 +24,7 @@ export const NotificationsPage: React.FC = () => {
   const { data, loading, error, reload } = useModeData<{ alerts: AlertItem[] }>(
     dataMode,
     refreshTick,
-    (mode) => apiFetch<{ alerts: AlertItem[] }>('/api/alerts', { modeOverride: mode })
+    (mode) => apiFetch<{ alerts: AlertItem[] }>('/api/alerts?includeStatus=false', { modeOverride: mode })
   );
 
   const alerts = data?.alerts || [];

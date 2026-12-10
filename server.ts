@@ -18,6 +18,8 @@ import { gatewayApiService } from './src/server/gatewayApiService.ts';
 const PORT = Number(process.env.PORT || 3000);
 const DIST_DIR = path.resolve(process.cwd(), 'dist');
 const DIST_INDEX = path.join(DIST_DIR, 'index.html');
+const HASHED_BUNDLE = /^[\w.-]+-[\w-]{8}\.(?:js|css)$/;
+const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 const IS_PROD =
   process.env.NODE_ENV === 'production' ||
   process.env.npm_lifecycle_event === 'start' ||
@@ -168,10 +170,28 @@ async function bootstrap() {
     });
     app.use(vite.middlewares);
   } else {
+    const assets = path.join(DIST_DIR, 'assets');
+    app.use('/assets', (req, res, next) => {
+      const name = req.path.slice(1);
+      if (!HASHED_BUNDLE.test(name) || (req.method !== 'GET' && req.method !== 'HEAD')) return next();
+      res.vary('Accept-Encoding');
+      if (req.headers.range) return next();
+
+      const encoding = req.acceptsEncodings('br', 'gzip', 'identity');
+      if (encoding !== 'br' && encoding !== 'gzip') return next();
+      const compressedPath = path.join(assets, `${name}.${encoding === 'br' ? 'br' : 'gz'}`);
+      if (!fs.existsSync(compressedPath)) return next();
+      res.type(path.extname(name));
+      res.setHeader('Content-Encoding', encoding);
+      res.setHeader('Cache-Control', IMMUTABLE_CACHE_CONTROL);
+      res.sendFile(compressedPath, { acceptRanges: false, cacheControl: false }, (err) => {
+        if (err) next(err);
+      });
+    });
     app.use(express.static(DIST_DIR, {
       setHeaders(res, assetPath) {
-        if (path.dirname(assetPath) === path.join(DIST_DIR, 'assets') && /-[\w-]{8}\.(?:js|css)$/.test(assetPath)) {
-          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        if (path.dirname(assetPath) === assets && HASHED_BUNDLE.test(path.basename(assetPath))) {
+          res.setHeader('Cache-Control', IMMUTABLE_CACHE_CONTROL);
         }
       },
     }));

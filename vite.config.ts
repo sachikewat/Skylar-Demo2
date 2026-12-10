@@ -2,6 +2,7 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
+import { brotliCompressSync, constants, gzipSync } from 'node:zlib';
 import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
@@ -9,6 +10,22 @@ export default defineConfig(() => {
     plugins: [
       react(),
       tailwindcss(),
+      {
+        name: 'precompress-browser-bundles',
+        apply: 'build',
+        writeBundle(options: { dir?: string }) {
+          const assets = path.join(options.dir ?? path.resolve('dist'), 'assets');
+          for (const name of fs.readdirSync(assets)) {
+            if (!/-[\w-]{8}\.(?:js|css)$/.test(name)) continue;
+            const file = path.join(assets, name);
+            const bytes = fs.readFileSync(file);
+            fs.writeFileSync(`${file}.br`, brotliCompressSync(bytes, {
+              params: { [constants.BROTLI_PARAM_QUALITY]: 5 },
+            }));
+            fs.writeFileSync(`${file}.gz`, gzipSync(bytes));
+          }
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.

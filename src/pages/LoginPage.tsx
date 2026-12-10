@@ -235,7 +235,6 @@ export const LoginPage: React.FC = () => {
       if (!active || !required) return;
       setSetupRequired(true);
       setCreating(true);
-      setUsername('');
     }).catch(() => {
       // Keep sign-in available when the setup check is temporarily unreachable.
     }).finally(() => {
@@ -254,7 +253,7 @@ export const LoginPage: React.FC = () => {
 
   const submit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (submitting) return;
+    if (submitting || checking) return;
     setError('');
     const account = username.trim();
     if (!account || !password || (creating && !email.trim())) {
@@ -281,7 +280,6 @@ export const LoginPage: React.FC = () => {
       <WarehouseFilm />
       <div className="relative z-20 flex items-center justify-center bg-[#fafafa] px-4 py-6 md:min-h-screen md:w-[43%] md:min-w-[358px] md:bg-transparent md:px-6 md:py-9 lg:px-10">
         <section className="w-full max-w-[420px] rounded-2xl border border-neutral-200 bg-white p-6 shadow-xl shadow-neutral-950/15 sm:p-8 md:motion-safe:transition-shadow md:hover:shadow-orange-950/20" aria-labelledby="sign-in-title">
-        {checking ? <p role="status" className="text-sm text-neutral-600">Checking account status…</p> : <>
           <h1 id="sign-in-title" className="mb-5 text-2xl font-bold tracking-tight">{title}</h1>
           {initialSetup && <p className="mb-4 text-sm text-neutral-600">Create the first administrator once for this installation.</p>}
           <form method="post" action={initialSetup ? '/api/auth/setup' : creating ? '/api/auth/register' : '/api/auth/login'} onSubmit={submit} className="space-y-4">
@@ -321,18 +319,17 @@ export const LoginPage: React.FC = () => {
             {error && <p role="alert" className="flex items-start gap-2 rounded-lg border border-orange-200 bg-orange-50 p-3 text-sm text-orange-900">
               <AlertCircle size={17} className="mt-0.5 shrink-0" aria-hidden="true" />{error}
             </p>}
-            <button type="submit" disabled={submitting} className="group flex min-h-12 w-full items-center justify-center gap-2 rounded-lg bg-orange-700 px-3 font-semibold text-white hover:bg-orange-800 hover:shadow-lg hover:shadow-orange-700/25 motion-safe:transition-all motion-safe:enabled:hover:-translate-y-0.5 motion-safe:enabled:active:translate-y-0 disabled:opacity-60">
-              {submitting ? 'Please wait…' : submitLabel}
+            <button type="submit" disabled={submitting || checking} className="group flex min-h-12 w-full items-center justify-center gap-2 rounded-lg bg-orange-700 px-3 font-semibold text-white hover:bg-orange-800 hover:shadow-lg hover:shadow-orange-700/25 motion-safe:transition-all motion-safe:enabled:hover:-translate-y-0.5 motion-safe:enabled:active:translate-y-0 disabled:opacity-60">
+              {checking ? 'Connecting to workspace…' : submitting ? 'Please wait…' : submitLabel}
               {!submitting && <ArrowRight size={17} aria-hidden="true" className="motion-safe:transition-transform motion-safe:group-hover:translate-x-1" />}
             </button>
           </form>
           <div className="mt-5 border-t border-neutral-200 pt-4 text-sm text-neutral-600">
             {creating ? 'Already have an account?' : setupRequired ? 'Setting up this installation?' : 'Need an account?'}{' '}
-            <button type="button" disabled={submitting} onClick={switchForm} className="rounded font-semibold text-orange-800 decoration-2 underline-offset-4 hover:underline motion-safe:transition-colors hover:text-orange-900">
+            <button type="button" disabled={submitting || checking} onClick={switchForm} className="rounded font-semibold text-orange-800 decoration-2 underline-offset-4 hover:underline motion-safe:transition-colors hover:text-orange-900">
               {creating ? 'Sign in' : setupRequired ? 'Create administrator' : 'Create account'}
             </button>
           </div>
-        </>}
         </section>
       </div>
     </main>

@@ -1067,3 +1067,52 @@ test('Follow-up 3: Exact paired McNemar p-value & guardrails (zero-evidence, zer
   assert.match(pageSrc, /aria-expanded=\{runbookOpen\}/);
 });
 
+test('Gateway polling deduplicates multi-block responses and restores missing beacon entries', () => {
+  const dataDir = createTempDataDir('ble-polling-blocks-');
+  const script = `
+    import assert from 'node:assert/strict';
+    import { db, runMigrations, addIgnoredGatewayId } from './src/server/db.ts';
+    import { gatewayApiService } from './src/server/gatewayApiService.ts';
+
+    runMigrations();
+    const timestamp = new Date().toISOString();
+    const tags = Array.from({ length: 120 }, (_, i) => ({
+      dmac: 'D2BEE0' + i.toString(16).toUpperCase().padStart(6, '0'),
+      rssi: -55,
+      time: timestamp,
+      battery: 87,
+    }));
+    addIgnoredGatewayId('D2AA00000002');
+    globalThis.fetch = async () => Response.json({
+      data: [
+        { received_at: timestamp, data: { gmac: 'D2AA00000001', obj: [...tags, tags[0]] } },
+        { received_at: timestamp, data: { gmac: 'D2AA00000002', obj: [tags[0]] } },
+      ],
+    });
+    const first = await gatewayApiService.fetchAndProcessEndpoint('ble_latest', { ingest: true });
+    assert.equal(first.status, 'CONNECTED', first.last_error ?? '');
+    assert.equal(first.ingested_new_count, 120);
+    assert.equal(first.dedup_skipped_count, 1);
+
+    db.prepare("DELETE FROM beacons WHERE beacon_id = ? AND data_mode = 'LIVE'").run(tags[0].dmac);
+    let duplicateChecks = 0;
+    const prepare = db.prepare.bind(db);
+    db.prepare = (sql) => {
+      if (sql.startsWith('WITH incoming(')) duplicateChecks += 1;
+      return prepare(sql);
+    };
+    const repeat = await gatewayApiService.fetchAndProcessEndpoint('ble_latest', { ingest: true });
+    assert.equal(repeat.status, 'CONNECTED', repeat.last_error ?? '');
+    assert.equal(repeat.ingested_new_count, 0);
+    assert.equal(repeat.dedup_skipped_count, 121);
+    assert.equal(duplicateChecks, 2, '120 records should require two lookup blocks');
+    assert.equal(prepare("SELECT COUNT(*) AS n FROM raw_ble_observations WHERE data_mode = 'LIVE'").get().n, 120);
+    assert.ok(prepare("SELECT 1 FROM beacons WHERE beacon_id = ? AND data_mode = 'LIVE'").get(tags[0].dmac));
+    db.close();
+  `;
+  execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: ROOT_DIR,
+    env: { ...process.env, DATA_DIR: dataDir, DATABASE_URL: '' },
+    timeout: 10_000,
+  });
+});

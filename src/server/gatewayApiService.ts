@@ -1,6 +1,8 @@
+import { setImmediate as yieldToRequests } from 'node:timers/promises';
 import {
   db,
   getGatewayZonesMap,
+  getIgnoredGatewayIds,
   isGatewayIgnored,
   getLatestLiveTagSnapshots,
   saveLatestLiveTagSnapshots,
@@ -630,8 +632,9 @@ class GatewayApiService {
         if (parsedJson !== null) {
           if (endpointKey === 'ble_latest' || endpointKey === 'ble_history') {
             const parsed = parseBleApiResponse(endpointKey, parsedJson);
-            const activeObservations = parsed.observations.filter((o) => !isGatewayIgnored(o.gateway_id));
-            const activeAliveGateways = parsed.aliveGatewayIds.filter((gw) => !isGatewayIgnored(gw));
+            const ignoredGateways = new Set(getIgnoredGatewayIds());
+            const activeObservations = parsed.observations.filter((o) => !isGatewayIgnored(o.gateway_id, ignoredGateways));
+            const activeAliveGateways = parsed.aliveGatewayIds.filter((gw) => !isGatewayIgnored(gw, ignoredGateways));
             recordsReceived = activeObservations.length;
             normalizedPreview = activeObservations.slice(0, 5).map((o) => ({
               tag_id: o.tag_id,
@@ -792,92 +795,102 @@ class GatewayApiService {
       (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
     );
 
-    const checkDupStmt = db.prepare(
-      `SELECT 1 FROM raw_ble_observations
-       WHERE beacon_id = ? AND gateway_id = ? AND ts_utc = ? AND rssi_dbm = ? AND data_mode = 'LIVE'
-       LIMIT 1`
-    );
-
-    const ensureBeaconStmt = db.prepare(
-      `INSERT OR IGNORE INTO beacons (beacon_id, device_model, battery_level, imu_available, status, last_seen_utc, signal_status, last_rssi, last_temp_c, data_mode, created_at)
-       VALUES (?, 'Live BLE Beacon', ?, 0, ?, ?, ?, ?, ?, 'LIVE', ?)`
-    );
-
     let inserted = 0;
     let skipped = 0;
     const seenInBatch = new Set<string>();
-    const pendingInputs: BleObservationInput[] = [];
-
-    for (const obs of sorted) {
-      if (isGatewayIgnored(obs.gateway_id)) {
+    const ignoredGateways = new Set(getIgnoredGatewayIds());
+    const distinct = sorted.filter((obs) => {
+      const key = JSON.stringify([obs.tag_id, obs.gateway_id, obs.timestamp, obs.rssi_dbm]);
+      if (isGatewayIgnored(obs.gateway_id, ignoredGateways) || seenInBatch.has(key)) {
         skipped += 1;
-        continue;
-      }
-      const key = `${obs.tag_id}|${obs.gateway_id}|${obs.timestamp}|${obs.rssi_dbm}`;
-      if (seenInBatch.has(key)) {
-        skipped += 1;
-        continue;
+        return false;
       }
       seenInBatch.add(key);
+      return true;
+    });
 
-      if (checkDupStmt.get(obs.tag_id, obs.gateway_id, obs.timestamp, obs.rssi_dbm)) {
-        const sigStatus = obs.rssi_dbm >= -65 ? 'Strong' : obs.rssi_dbm >= -78 ? 'Moderate' : 'Weak';
-        const bStatus = obs.battery_pct !== undefined && obs.battery_pct < 20 ? 'Low Battery' : 'Active';
-        ensureBeaconStmt.run(
-          obs.tag_id,
-          obs.battery_pct ?? null,
-          bStatus,
-          obs.timestamp,
-          sigStatus,
-          obs.rssi_dbm,
-          obs.temp_c ?? null,
-          obs.received_at_utc || new Date().toISOString()
-        );
-        skipped += 1;
-        continue;
-      }
-
-      pendingInputs.push({
-        beacon_id: obs.tag_id,
-        gateway_id: obs.gateway_id,
-        ts_utc: obs.timestamp,
-        raw_timestamp: obs.raw_timestamp,
-        rssi_dbm: obs.rssi_dbm,
-        temp_c: obs.temp_c ?? null,
-        battery: obs.battery_pct ?? null,
-        uuid: obs.uuid ?? null,
-        major: obs.major_id ?? null,
-        minor: obs.minor_id ?? null,
-        tx_power: obs.refpower ?? null,
-        tag_type: obs.type ?? null,
-        raw_payload: obs.raw_payload,
-        source_endpoint: endpointKey,
-        received_at_utc: obs.received_at_utc,
-        skip_exact_duplicate: true,
-        skip_congestion_update: true,
-        skip_ws_broadcast: true,
-        is_historical_backfill: isBackfill,
-        source: 'gateway-rest-api',
-      });
-    }
-
-    const CHUNK_SIZE = 250;
-    const ingestChunkTx = db.transaction((chunk: BleObservationInput[]) => {
-      for (const input of chunk) {
-        const res = processObservationSync(input, 'LIVE');
-        if (res.status === 'already_recorded' || res.status === 'deduplicated') {
+    // Keep SQL parameter counts bounded and resolve exact duplicates in one query per block.
+    const blockSize = 100;
+    const ingestSlice = db.transaction((inputs: BleObservationInput[], startAt: number) => {
+      const deadline = performance.now() + 25;
+      let index = startAt;
+      do {
+        const result = processObservationSync(inputs[index], 'LIVE');
+        if (result.status === 'already_recorded' || result.status === 'deduplicated' || result.status === 'ignored_gateway') {
           skipped += 1;
         } else {
           inserted += 1;
         }
-      }
+        index += 1;
+      } while (index < inputs.length && performance.now() < deadline);
+      return index;
     });
 
-    for (let i = 0; i < pendingInputs.length; i += CHUNK_SIZE) {
-      ingestChunkTx(pendingInputs.slice(i, i + CHUNK_SIZE));
-      if (i + CHUNK_SIZE < pendingInputs.length) {
-        await new Promise<void>((resolve) => setImmediate(resolve));
+    for (let offset = 0; offset < distinct.length; offset += blockSize) {
+      const block = distinct.slice(offset, offset + blockSize);
+      const values = block.map((_, index) => `(${index}, CAST(? AS TEXT), CAST(? AS TEXT), CAST(? AS TEXT), CAST(? AS DOUBLE PRECISION))`).join(', ');
+      const recorded = db.prepare(
+        `WITH incoming(packet_index, beacon_id, gateway_id, ts_utc, rssi_dbm) AS (VALUES ${values})
+         SELECT packet_index FROM incoming i WHERE EXISTS (
+           SELECT 1 FROM raw_ble_observations r WHERE r.data_mode = 'LIVE'
+             AND r.beacon_id = i.beacon_id AND r.gateway_id = i.gateway_id
+             AND r.ts_utc = i.ts_utc AND r.rssi_dbm = i.rssi_dbm
+         )`
+      ).all(...block.flatMap((obs) => [obs.tag_id, obs.gateway_id, obs.timestamp, obs.rssi_dbm])) as Array<{ packet_index: number }>;
+      const alreadyRecorded = new Set(recorded.map((row) => row.packet_index));
+
+      if (recorded.length > 0) {
+        // Restore a registry entry if its packet still exists but the beacon was pruned.
+        const duplicates = block.filter((_, index) => alreadyRecorded.has(index));
+        const placeholders = duplicates.map(() => "(?, 'Live BLE Beacon', ?, 0, ?, ?, ?, ?, ?, 'LIVE', ?)").join(', ');
+        db.prepare(
+          `INSERT OR IGNORE INTO beacons (beacon_id, device_model, battery_level, imu_available, status,
+             last_seen_utc, signal_status, last_rssi, last_temp_c, data_mode, created_at)
+           VALUES ${placeholders}`
+        ).run(...duplicates.flatMap((obs) => [
+          obs.tag_id,
+          obs.battery_pct ?? null,
+          obs.battery_pct !== undefined && obs.battery_pct < 20 ? 'Low Battery' : 'Active',
+          obs.timestamp,
+          obs.rssi_dbm >= -65 ? 'Strong' : obs.rssi_dbm >= -78 ? 'Moderate' : 'Weak',
+          obs.rssi_dbm,
+          obs.temp_c ?? null,
+          obs.received_at_utc || new Date().toISOString(),
+        ]));
+        skipped += duplicates.length;
       }
+
+      const pendingInputs: BleObservationInput[] = block
+        .filter((_, index) => !alreadyRecorded.has(index))
+        .map((obs) => ({
+          beacon_id: obs.tag_id,
+          gateway_id: obs.gateway_id,
+          ts_utc: obs.timestamp,
+          raw_timestamp: obs.raw_timestamp,
+          rssi_dbm: obs.rssi_dbm,
+          temp_c: obs.temp_c ?? null,
+          battery: obs.battery_pct ?? null,
+          uuid: obs.uuid ?? null,
+          major: obs.major_id ?? null,
+          minor: obs.minor_id ?? null,
+          tx_power: obs.refpower ?? null,
+          tag_type: obs.type ?? null,
+          raw_payload: obs.raw_payload,
+          source_endpoint: endpointKey,
+          received_at_utc: obs.received_at_utc,
+          skip_exact_duplicate: true,
+          skip_congestion_update: true,
+          skip_ws_broadcast: true,
+          is_historical_backfill: isBackfill,
+          source: 'gateway-rest-api',
+        }));
+
+      for (let index = 0; index < pendingInputs.length;) {
+        index = ingestSlice(pendingInputs, index);
+        // Yield only after committing the slice so reads never see a half-written packet.
+        if (index < pendingInputs.length) await yieldToRequests();
+      }
+      if (offset + blockSize < distinct.length) await yieldToRequests();
     }
 
     if (inserted > 0) {

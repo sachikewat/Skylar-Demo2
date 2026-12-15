@@ -42,7 +42,7 @@ Production startup (`NODE_ENV=production`) validates and enforces strong cryptog
    ```bash
    docker compose up --build
    ```
-3. Open `http://localhost:3000` (health check available at `http://localhost:3000/api/health`).
+3. Open `http://localhost:3001` (health check available at `http://localhost:3001/api/health`).
 4. Stop containers while keeping SQLite data:
    ```bash
    docker compose down
@@ -58,7 +58,7 @@ Production startup (`NODE_ENV=production`) validates and enforces strong cryptog
    ```bash
    cp .env.example .env
    ```
-3. Run development server (port `3000`):
+3. Run development server (port `3001`):
    ```bash
    npm run dev
    ```
@@ -114,7 +114,7 @@ This repository includes both a production `Dockerfile` and a `render.yaml` Blue
 4. Choose a transport:
    - **MQTT**: Provide broker URL (`mqtt://host:1883`), topic (`ble/gateways/+/observations`), and encrypted credentials, then click **Test** and **Connect**.
    - **HTTP/REST**: Push JSON observations to `POST /api/live/ingest` (or `/api/live/gao/ingest` / `/api/live/gao/ingest/:gatewayId`) with `x-api-key` matching `LIVE_INGEST_API_KEY`.
-   - **WebSocket**: Connect to `ws://<host>:3000/ws/ingest` with `x-api-key` header (or `?api_key=<LIVE_INGEST_API_KEY>`) and optional `?gateway_id=<registered_gateway_id>`.
+   - **WebSocket**: Connect to `ws://<host>:3001/ws/ingest` with `x-api-key` header (or `?api_key=<LIVE_INGEST_API_KEY>`) and optional `?gateway_id=<registered_gateway_id>`.
    - **External Gateway Polling**: Polls configured external gateway telemetry APIs (`https://gateway.apertureventurestudio.com/api/v1/gateway/ble/telemetry/latest`).
 
 ### Standard BLE Observation Payload

@@ -5,11 +5,11 @@ services:
       dockerfile: Dockerfile
     container_name: ble-asset-analytics
     ports:
-      - "${PORT:-3000}:${PORT:-3000}"
+      - "${PORT:-3001}:${PORT:-3001}"
     environment:
       NODE_ENV: production
-      PORT: ${PORT:-3000}
-      APP_URL: ${APP_URL:-http://localhost:3000}
+      PORT: ${PORT:-3001}
+      APP_URL: ${APP_URL:-http://localhost:3001}
       DATA_DIR: ${DATA_DIR:-/app/data}
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set to a strong 32+ char secret}
       CREDENTIALS_SECRET: ${CREDENTIALS_SECRET:?CREDENTIALS_SECRET must be set to a strong 32+ char secret}
@@ -28,7 +28,7 @@ services:
           "CMD",
           "node",
           "-e",
-          "fetch('http://127.0.0.1:' + (process.env.PORT || 3000) + '/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+          "fetch('http://127.0.0.1:' + (process.env.PORT || 3001) + '/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
         ]
       interval: 30s
       timeout: 5s

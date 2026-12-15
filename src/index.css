@@ -19,6 +19,12 @@
     --surface-panel: #ffffff;
     --surface-subtle: #f8fafc;
     --line-soft: #d5dce8;
+    --table-heading-background: #383838;
+    --table-heading-text: #ffffff;
+    --table-heading-border: #565656;
+    --hover-ink: 56 56 56;
+    --hover-opacity: 0.08;
+    --hover-duration: 200ms;
     --text-primary: #0f172a;
     --text-secondary: #334155;
     --text-muted: #475569;
@@ -44,6 +50,7 @@
     --surface-panel: #131c2e;
     --surface-subtle: #1c273d;
     --line-soft: #2b3a55;
+    --hover-opacity: 0.24;
     --text-primary: #f8fafc;
     --text-secondary: #e2e8f0;
     --text-muted: #b6c3d6;
@@ -312,5 +319,68 @@ html.dark ::-webkit-scrollbar-thumb:hover {
     background-color: #090e1a;
     border-color: #475569;
     color: #f8fafc;
+  }
+}
+
+/* Keep headers opaque when a sticky report heading scrolls over its data. */
+thead,
+thead > tr,
+thead > tr > :is(th, td),
+[role="columnheader"] {
+  background-color: var(--table-heading-background);
+  color: var(--table-heading-text);
+  font-weight: 700;
+  border-color: var(--table-heading-border);
+}
+
+@property --hover-overlay-opacity {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0;
+}
+
+/* Tint the existing surface so selected and status colors stay legible. */
+@media (hover: hover) {
+  :where(
+    button,
+    a[href],
+    select,
+    summary,
+    input:is([type="button"], [type="submit"], [type="reset"]),
+    label:has(input:is([type="checkbox"], [type="radio"]):enabled),
+    [role="button"],
+    [role="link"],
+    [role="tab"],
+    [role="menuitem"],
+    [role="option"],
+    :not(tr, svg, svg *)[class~="cursor-pointer"]
+  ):not(:disabled, [aria-disabled="true"], [aria-hidden="true"]),
+  tbody > tr > :is(td, th) {
+    --hover-overlay: rgb(var(--hover-ink) / var(--hover-overlay-opacity));
+    background-image: linear-gradient(var(--hover-overlay), var(--hover-overlay));
+    transition-property: --hover-overlay-opacity, background-color, border-color, color,
+      box-shadow, opacity, transform, translate, scale, rotate, fill, stroke;
+    transition-duration: var(--hover-duration);
+    transition-timing-function: ease;
+
+    &:hover {
+      --hover-overlay-opacity: var(--hover-opacity);
+    }
+  }
+
+  tbody > tr:is(:hover, :focus-within) > :is(td, th) {
+    --hover-overlay-opacity: var(--hover-opacity);
+  }
+
+  /* Native select popup styling is applied where the browser exposes it. */
+  option:enabled:hover {
+    background-color: color-mix(in srgb, var(--surface-panel), rgb(var(--hover-ink)) 12%);
+    color: var(--text-primary);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --hover-duration: 0ms;
   }
 }

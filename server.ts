@@ -15,7 +15,7 @@ import { authorizeLiveGatewayIngest, extractIngestCredentialsFromUpgrade } from 
 import { liveManager } from './src/server/liveManager.ts';
 import { gatewayApiService } from './src/server/gatewayApiService.ts';
 
-const PORT = Number(process.env.PORT || 3000);
+const PORT = Number(process.env.PORT || 3001);
 const DIST_DIR = path.resolve(process.cwd(), 'dist');
 const DIST_INDEX = path.join(DIST_DIR, 'index.html');
 const HASHED_BUNDLE = /^[\w.-]+-[\w-]{8}\.(?:js|css)$/;

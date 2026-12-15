@@ -66,7 +66,7 @@ function parseBatteryPercent(item: Record<string, unknown>, env?: Record<string,
     if (pct > 100 && pct <= 5000) {
       return Math.max(0, Math.min(100, Math.round(((pct - 2000) / 1100) * 100)));
     }
-    return Math.max(0, Math.min(100, Math.round(pct)));
+    return Math.max(0, Math.min(100, pct));
   }
 
   const mvRaw = item.vbatt ?? item.batt_mv ?? item.voltage_mv ?? item.battery_mv;

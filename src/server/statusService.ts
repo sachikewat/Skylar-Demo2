@@ -1,6 +1,7 @@
 import { db } from './db.ts';
 import { createAlertWithCooldown, logGatewayEvent } from './analytics.ts';
 import { realtimeHub } from './realtime.ts';
+import { GATEWAY_OFFLINE_DEFAULT_SEC, GATEWAY_STALE_DEFAULT_SEC, getGatewayOfflineWindowSec } from '../lib/telemetryThresholds.ts';
 import type { DataMode } from '../types/index.ts';
 
 export type UnifiedSystemStatus = 'LIVE' | 'DEGRADED' | 'OFFLINE' | 'SIMULATED';
@@ -13,6 +14,7 @@ export interface GatewayConnectivityDetail {
   last_heartbeat_utc: string | null;
   last_data_utc: string | null;
   age_sec: number | null;
+  offline_threshold_sec: number;
   connection_error: string | null;
 }
 
@@ -87,8 +89,8 @@ export function getSystemStatusSummary(mode: DataMode, syncStaleGateways = true)
     .prepare('SELECT key, value_json FROM system_settings WHERE key IN (?, ?)')
     .all('data.staleThresholdSec', 'data.gatewayOfflineSec') as Array<{ key: string; value_json: string }>;
   const values = new Map(settings.map(({ key, value_json }) => [key, value_json]));
-  const staleThresholdSec = parseSettingNumber(values.get('data.staleThresholdSec'), 30);
-  const gatewayOfflineSec = parseSettingNumber(values.get('data.gatewayOfflineSec'), 45);
+  const staleThresholdSec = parseSettingNumber(values.get('data.staleThresholdSec'), GATEWAY_STALE_DEFAULT_SEC);
+  const gatewayOfflineSec = parseSettingNumber(values.get('data.gatewayOfflineSec'), GATEWAY_OFFLINE_DEFAULT_SEC);
 
   const gwRows = db
     .prepare(
@@ -150,8 +152,7 @@ export function getSystemStatusSummary(mode: DataMode, syncStaleGateways = true)
     if (validHbMs > maxHeartbeatMs) maxHeartbeatMs = validHbMs;
     if (effectiveDataMs > maxDataMs) maxDataMs = effectiveDataMs;
 
-    const gwHeartbeatSec = gw.heartbeat_interval_ms ? Math.max(10, Math.round(gw.heartbeat_interval_ms / 1000)) : 0;
-    const gwOfflineWindowSec = Math.max(gatewayOfflineSec, gwHeartbeatSec * 3);
+    const gwOfflineWindowSec = getGatewayOfflineWindowSec(gatewayOfflineSec, gw.heartbeat_interval_ms);
     const ageSec = latestGwMs > 0 ? Math.max(0, Math.round((nowMs - latestGwMs) / 1000)) : null;
     const hasFreshPacket =
       effectiveDataMs > 0 &&
@@ -204,7 +205,7 @@ export function getSystemStatusSummary(mode: DataMode, syncStaleGateways = true)
               severity: 'High',
               title: `Gateway Disconnected: ${gw.gateway_id}`,
               message: `${gw.name} (${gw.gateway_id}) stopped sending heartbeats (${timeoutMsg})`,
-              triggerCondition: `Heartbeat silence >= ${gwOfflineWindowSec}s`,
+              triggerCondition: `Heartbeat/data silence > ${gwOfflineWindowSec}s`,
               gatewayId: gw.gateway_id,
               cooldownKey: `live_gw_offline:${gw.gateway_id}`,
               dataMode: 'LIVE',
@@ -233,6 +234,7 @@ export function getSystemStatusSummary(mode: DataMode, syncStaleGateways = true)
       last_heartbeat_utc: gw.last_heartbeat_utc,
       last_data_utc: gw.packet_ts_utc,
       age_sec: ageSec,
+      offline_threshold_sec: gwOfflineWindowSec,
       connection_error: connectionError,
     });
   }

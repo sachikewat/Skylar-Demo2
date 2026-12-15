@@ -1,3 +1,4 @@
+import { DEMO_CRITICAL_BATTERY_PERCENT } from '../lib/telemetryThresholds.js';
 import React, { useState } from 'react';
 import {
   Play,
@@ -20,7 +21,7 @@ const SCENARIOS: Array<{ id: DemoScenarioId; label: string; summary: string }> =
   { id: 'unexpected_detour', label: '4. Unexpected Detour', summary: 'Out-of-sequence route deviation' },
   { id: 'gateway_disconnection', label: '5. Gateway Disconnection', summary: 'GW-STORAGE offline lowers confidence' },
   { id: 'multi_asset_congestion', label: '6. Multiple Asset Congestion', summary: '4+ assets concentrated in Storage' },
-  { id: 'low_beacon_battery', label: '7. Low Beacon Battery', summary: 'Drops BLE-002 battery to 12%' },
+  { id: 'low_beacon_battery', label: '7. Critical Beacon Battery', summary: `Drops BLE-002 below the critical threshold (${DEMO_CRITICAL_BATTERY_PERCENT}% by default)` },
   { id: 'irregular_movement', label: '8. Irregular Movement', summary: 'Erratic IMU acceleration telemetry' },
 ];
 
@@ -67,8 +68,8 @@ export const DemoControlPanel: React.FC = () => {
   };
 
   return (
-    <div className="bg-white border border-[#FED7AA] rounded-2xl shadow-[0_4px_20px_-6px_rgba(234,88,12,0.06)] mb-5 overflow-hidden">
-      <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-2.5 bg-[#FFF7ED] border-b border-[#FFEDD5]">
+    <div className="bg-white border border-[#B6DFEF] rounded-2xl shadow-[0_4px_20px_-6px_rgba(13,89,124,0.06)] mb-5 overflow-hidden">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-2.5 bg-[#EBF6FB] border-b border-[#DCF0F9]">
         <div className="flex items-center gap-2.5 min-w-0">
           <span className="text-xs font-semibold text-slate-900 truncate">
             Demo Simulator
@@ -84,7 +85,7 @@ export const DemoControlPanel: React.FC = () => {
               type="button"
               disabled={busy}
               onClick={() => runCmd('/api/simulator/start', sim, 'Demo simulation started')}
-              className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium text-white bg-[#EA580C] hover:bg-[#C2410C] rounded-lg transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+              className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium text-white bg-[#0D597C] hover:bg-[#09415B] rounded-lg transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0D597C]"
             >
               <Play className="w-3.5 h-3.5" /> Start
             </button>
@@ -94,7 +95,7 @@ export const DemoControlPanel: React.FC = () => {
               type="button"
               disabled={busy}
               onClick={() => runCmd('/api/simulator/pause', undefined, 'Simulation paused')}
-              className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium text-amber-900 bg-amber-100 hover:bg-amber-200 rounded-lg transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+              className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium text-amber-900 bg-amber-100 hover:bg-amber-200 rounded-lg transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0D597C]"
             >
               <Pause className="w-3.5 h-3.5" /> Pause
             </button>
@@ -104,7 +105,7 @@ export const DemoControlPanel: React.FC = () => {
               type="button"
               disabled={busy}
               onClick={() => runCmd('/api/simulator/resume', undefined, 'Simulation resumed')}
-              className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium text-white bg-[#EA580C] hover:bg-[#C2410C] rounded-lg transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+              className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium text-white bg-[#0D597C] hover:bg-[#09415B] rounded-lg transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0D597C]"
             >
               <Play className="w-3.5 h-3.5" /> Resume
             </button>
@@ -114,7 +115,7 @@ export const DemoControlPanel: React.FC = () => {
               type="button"
               disabled={busy}
               onClick={() => runCmd('/api/simulator/stop', undefined, 'Simulation stopped')}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0D597C]"
             >
               <Square className="w-3 h-3" /> Stop
             </button>
@@ -123,7 +124,7 @@ export const DemoControlPanel: React.FC = () => {
             type="button"
             disabled={busy}
             onClick={() => runCmd('/api/simulator/replay', undefined, 'Replaying scenario')}
-            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0D597C]"
           >
             <RefreshCw className="w-3 h-3" /> Replay
           </button>
@@ -139,7 +140,7 @@ export const DemoControlPanel: React.FC = () => {
                 onConfirm: () => runCmd('/api/simulator/reset', undefined, 'Demo reset complete'),
               })
             }
-            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-red-700 bg-white border border-red-200 hover:bg-red-50 rounded-lg transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-red-700 bg-white border border-red-200 hover:bg-red-50 rounded-lg transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0D597C]"
           >
             <RotateCcw className="w-3 h-3" /> Reset
           </button>
@@ -147,7 +148,7 @@ export const DemoControlPanel: React.FC = () => {
             type="button"
             aria-expanded={!collapsed}
             onClick={() => setCollapsed((c) => !c)}
-            className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-600 hover:text-[#EA580C] rounded-lg hover:bg-[#FFEDD5] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+            className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-600 hover:text-[#0D597C] rounded-lg hover:bg-[#DCF0F9] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0D597C]"
           >
             <span>{collapsed ? 'Options' : 'Hide'}</span>
             {collapsed ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
@@ -167,7 +168,7 @@ export const DemoControlPanel: React.FC = () => {
                 id="demo-scenario-select"
                 value={sim.scenario}
                 onChange={(e) => updateCfg({ scenario: e.target.value as DemoScenarioId })}
-                className="flex-1 min-w-0 text-sm border border-[#FED7AA] rounded-lg px-3 py-1.5 bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#EA580C]"
+                className="flex-1 min-w-0 text-sm border border-[#B6DFEF] rounded-lg px-3 py-1.5 bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0D597C]"
               >
                 {SCENARIOS.map((s) => (
                   <option key={s.id} value={s.id}>
@@ -185,7 +186,7 @@ export const DemoControlPanel: React.FC = () => {
                     `Injected scenario: ${SCENARIOS.find((x) => x.id === sim.scenario)?.label}`
                   )
                 }
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#EA580C] bg-[#FFF1E6] border border-[#FED7AA] hover:bg-[#FFEDD5] rounded-lg transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#0D597C] bg-[#EBF6FB] border border-[#B6DFEF] hover:bg-[#DCF0F9] rounded-lg transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0D597C]"
               >
                 <Zap className="w-3.5 h-3.5" /> Inject Now
               </button>
@@ -195,15 +196,15 @@ export const DemoControlPanel: React.FC = () => {
           {/* Simulation Speed */}
           <div className="space-y-1">
             <span className="block text-xs font-medium text-slate-600">Simulation Speed</span>
-            <div className="flex items-center gap-1 p-1 bg-[#FFF7ED] rounded-lg">
+            <div className="flex items-center gap-1 p-1 bg-[#EBF6FB] rounded-lg">
               {([0.5, 1, 2, 5] as const).map((sp) => (
                 <button
                   key={sp}
                   type="button"
                   onClick={() => updateCfg({ speed: sp })}
-                  className={`flex-1 py-1 text-xs font-mono font-medium rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C] ${
+                  className={`flex-1 py-1 text-xs font-mono font-medium rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0D597C] ${
                     sim.speed === sp
-                      ? 'bg-white text-[#EA580C] shadow-xs'
+                      ? 'bg-white text-[#0D597C] shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
@@ -223,7 +224,7 @@ export const DemoControlPanel: React.FC = () => {
                 id="sim-assets-count"
                 value={sim.activeAssetsCount}
                 onChange={(e) => updateCfg({ activeAssetsCount: Number(e.target.value) })}
-                className="w-full text-sm font-mono border border-[#FED7AA] rounded-lg px-2.5 py-1.5 bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#EA580C]"
+                className="w-full text-sm font-mono border border-[#B6DFEF] rounded-lg px-2.5 py-1.5 bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0D597C]"
               >
                 {[1, 2, 3, 4, 5].map((n) => (
                   <option key={n} value={n}>
@@ -240,7 +241,7 @@ export const DemoControlPanel: React.FC = () => {
                 id="sim-gateways-count"
                 value={sim.activeGatewaysCount}
                 onChange={(e) => updateCfg({ activeGatewaysCount: Number(e.target.value) })}
-                className="w-full text-sm font-mono border border-[#FED7AA] rounded-lg px-2.5 py-1.5 bg-white text-slate-900 focus:outline-none focus:ring-2 focus-visible:ring-[#EA580C]"
+                className="w-full text-sm font-mono border border-[#B6DFEF] rounded-lg px-2.5 py-1.5 bg-white text-slate-900 focus:outline-none focus:ring-2 focus-visible:ring-[#0D597C]"
               >
                 {[1, 2, 3].map((n) => (
                   <option key={n} value={n}>
@@ -257,7 +258,7 @@ export const DemoControlPanel: React.FC = () => {
             <button
               type="button"
               onClick={() => updateCfg({ autoAnomalies: !sim.autoAnomalies })}
-              className={`w-full py-1.5 px-3 text-xs font-medium rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C] ${
+              className={`w-full py-1.5 px-3 text-xs font-medium rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0D597C] ${
                 sim.autoAnomalies
                   ? 'bg-amber-50 border-amber-300 text-amber-800'
                   : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'

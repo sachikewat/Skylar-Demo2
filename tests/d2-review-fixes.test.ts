@@ -6,6 +6,7 @@ import path from 'node:path';
 import net from 'node:net';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import Database from 'better-sqlite3';
+import { getReportAnalytics } from '../src/lib/reportCharts.ts';
 
 const ROOT_DIR = process.cwd();
 const STRONG_JWT_SECRET = 'f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f00';
@@ -129,6 +130,110 @@ after(() => {
   }
   for (const dir of tempDirs) {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Demo 2 shows effective gateway thresholds and escalates battery below 10% in both modes', async () => {
+  const srv = await startTestServer(createTempDataDir('ble-d2-thresholds-'));
+  try {
+    const token = await loginAs(srv.baseUrl, 'revadmin', 'RevAdmin!2026Strong');
+    const liveHeaders = {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      'X-Data-Mode': 'LIVE',
+    };
+    const demoHeaders = { ...liveHeaders, 'X-Data-Mode': 'DEMO' };
+    const { zones } = await fetch(`${srv.baseUrl}/api/zones`, { headers: liveHeaders }).then((res) => res.json());
+    const gateway = await fetch(`${srv.baseUrl}/api/gateways`, {
+      method: 'POST',
+      headers: liveHeaders,
+      body: JSON.stringify({
+        gateway_id: 'GW-D2-THRESHOLDS',
+        name: 'Demo 2 threshold test',
+        ip_address: 'gao-http-push',
+        protocol: 'HTTP_REST',
+        port: 443,
+        heartbeat_interval_ms: 30000,
+        assigned_zone_ids: [zones[0].id],
+      }),
+    });
+    assert.equal(gateway.status, 201, await gateway.text());
+
+    for (const [index, battery] of [10, 9.5, 9].entries()) {
+      const res = await fetch(`${srv.baseUrl}/api/live/gao/ingest/GW-D2-THRESHOLDS`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-api-key': STRONG_INGEST_KEY },
+        body: JSON.stringify({
+          gateway_id: 'GW-D2-THRESHOLDS',
+          beacon_id: 'AA:BB:CC:00:01:44',
+          ts_utc: new Date(Date.now() - (3 - index) * 1000).toISOString(),
+          rssi_dbm: -58,
+          battery,
+        }),
+      });
+      assert.equal(res.status, 202);
+    }
+
+    const { alerts } = await fetch(`${srv.baseUrl}/api/alerts`, { headers: liveHeaders }).then((res) => res.json());
+    const batteryAlerts = alerts.filter((alert: { alert_type: string }) => alert.alert_type.startsWith('Beacon'));
+    assert.equal(batteryAlerts.length, 2);
+    assert.equal(batteryAlerts.find((alert: { alert_type: string }) => alert.alert_type === 'Beacon Low Battery')?.severity, 'Medium');
+    const critical = batteryAlerts.find((alert: { severity: string }) => alert.severity === 'Critical');
+    assert.equal(critical?.alert_type, 'Beacon Critical Battery');
+    assert.match(critical?.trigger_condition ?? '', /9\.5%.*10%/);
+
+    const status = await fetch(`${srv.baseUrl}/api/system/status`, { headers: liveHeaders }).then((res) => res.json());
+    assert.equal(status.gateways[0].offline_threshold_sec, 90);
+    const query = new URLSearchParams({ zoneName: zones[0].name });
+    const { rows } = await fetch(`${srv.baseUrl}/api/reports/gateway-health?${query}`, { headers: liveHeaders }).then((res) => res.json());
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].offline_threshold_sec, 90);
+
+    const scenario = await fetch(`${srv.baseUrl}/api/simulator/inject`, {
+      method: 'POST',
+      headers: demoHeaders,
+      body: JSON.stringify({ scenario: 'low_beacon_battery' }),
+    });
+    assert.equal(scenario.status, 200);
+    const demo = await fetch(`${srv.baseUrl}/api/alerts`, { headers: demoHeaders }).then((res) => res.json());
+    assert.ok(demo.alerts.some((alert: { severity: string; trigger_condition: string }) =>
+      alert.severity === 'Critical' && /8%.*10%/.test(alert.trigger_condition)));
+
+    const saveBatterySettings = async (critical: number, low: number) => fetch(`${srv.baseUrl}/api/settings`, {
+      method: 'PUT',
+      headers: liveHeaders,
+      body: JSON.stringify({ settings: { 'alerts.criticalBatteryPercent': critical, 'alerts.lowBatteryPercent': low } }),
+    });
+    assert.equal((await saveBatterySettings(15, 10)).status, 400);
+    assert.equal((await saveBatterySettings(15, 25)).status, 200);
+
+    const customReading = await fetch(`${srv.baseUrl}/api/live/gao/ingest/GW-D2-THRESHOLDS`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-api-key': STRONG_INGEST_KEY },
+      body: JSON.stringify({
+        gateway_id: 'GW-D2-THRESHOLDS',
+        beacon_id: 'AA:BB:CC:00:01:45',
+        ts_utc: new Date().toISOString(),
+        rssi_dbm: -58,
+        battery: 12,
+      }),
+    });
+    assert.equal(customReading.status, 202);
+    const customAlerts = await fetch(`${srv.baseUrl}/api/alerts`, { headers: liveHeaders }).then((res) => res.json());
+    assert.ok(customAlerts.alerts.some((alert: { severity: string; trigger_condition: string }) =>
+      alert.severity === 'Critical' && /12%.*15%/.test(alert.trigger_condition)));
+
+    const beacons = await fetch(`${srv.baseUrl}/api/beacons`, { headers: liveHeaders }).then((res) => res.json());
+    const report = await fetch(`${srv.baseUrl}/api/reports/beacon-battery`, { headers: liveHeaders }).then((res) => res.json());
+    assert.deepEqual(beacons.batteryThresholds, { critical: 15, low: 25 });
+    assert.deepEqual(report.batteryThresholds, beacons.batteryThresholds);
+    const batteryChart = getReportAnalytics('beacon-battery', report.rows, report.batteryThresholds).primary;
+    assert.deepEqual(batteryChart?.points, [{ label: 'Critical (<15%)', value: 2 }]);
+
+    const anomaly = await fetch(`${srv.baseUrl}/api/anomalies`, { headers: demoHeaders }).then((res) => res.json());
+    assert.deepEqual(anomaly.methodology, { enabled: true, threshold: 60 });
+  } finally {
+    await srv.stop();
   }
 });
 
@@ -812,16 +917,16 @@ test('Follow-up 2: Measurable WCAG 2.1 contrast ratios for light & opt-in dark d
     return (lighter + 0.05) / (darker + 0.05);
   };
 
-  // Light appearance pairs (default)
+  // Light appearance pairs (GAO Tek logo blue default)
   const lightTextPairs: Array<[string, string, string, number]> = [
     ['Light primary text on white panel', '#0F172A', '#FFFFFF', 4.5],
     ['Light secondary text on white panel', '#334155', '#FFFFFF', 4.5],
     ['Light muted text (slate-600) on white panel', '#475569', '#FFFFFF', 4.5],
     ['Light muted text (slate-600) on canvas', '#475569', '#F4F6FA', 4.5],
-    ['Light primary CTA white on #C2410C', '#FFFFFF', '#C2410C', 4.5],
-    ['Light active nav #9A3412 on #FFF1E6', '#9A3412', '#FFF1E6', 4.5],
-    ['Light accent #C2410C on white', '#C2410C', '#FFFFFF', 4.5],
-    ['Light focus ring #C2410C on white', '#C2410C', '#FFFFFF', 3.0],
+    ['Light primary CTA white on #0D597C', '#FFFFFF', '#0D597C', 4.5],
+    ['Light active nav #09415B on #EBF6FB', '#09415B', '#EBF6FB', 4.5],
+    ['Light accent #0D597C on white', '#0D597C', '#FFFFFF', 4.5],
+    ['Light focus ring #0D597C on white', '#0D597C', '#FFFFFF', 3.0],
   ];
 
   // Dark appearance pairs (opt-in persistent)
@@ -830,12 +935,12 @@ test('Follow-up 2: Measurable WCAG 2.1 contrast ratios for light & opt-in dark d
     ['Dark secondary text on subtle card', '#E2E8F0', '#1C273D', 4.5],
     ['Dark muted text on panel', '#B6C3D6', '#131C2E', 4.5],
     ['Dark muted text on subtle card', '#B6C3D6', '#1C273D', 4.5],
-    ['Dark orange accent on panel', '#FB923C', '#131C2E', 4.5],
-    ['Dark orange accent on tinted nav', '#FB923C', '#2A1A10', 4.5],
+    ['Dark GAO Tek cyan accent on panel', '#4DC0EB', '#131C2E', 4.5],
+    ['Dark GAO Tek cyan accent on tinted nav', '#4DC0EB', '#0D2535', 4.5],
     ['Dark emerald status badge', '#6EE7B7', '#062C22', 4.5],
     ['Dark amber status badge', '#FCD34D', '#2E1D07', 4.5],
     ['Dark red status badge', '#FCA5A5', '#331015', 4.5],
-    ['Dark focus ring #FB923C on panel', '#FB923C', '#131C2E', 3.0],
+    ['Dark focus ring #4DC0EB on panel', '#4DC0EB', '#131C2E', 3.0],
   ];
 
   for (const [label, fg, bg, minRatio] of [...lightTextPairs, ...darkTextPairs]) {

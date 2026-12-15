@@ -33,7 +33,7 @@ export type SettingsTab = 'general' | 'data' | 'ai' | 'users';
 
 export interface ToastOptions {
   title?: string;
-  severity?: 'High' | 'Medium' | 'Low';
+  severity?: AlertItem['severity'];
   actionLabel?: string;
   onAction?: () => void;
   silent?: boolean;
@@ -45,7 +45,7 @@ export interface ToastItem {
   type: 'success' | 'error' | 'info' | 'warning';
   title?: string;
   message: string;
-  severity?: 'High' | 'Medium' | 'Low';
+  severity?: AlertItem['severity'];
   timestamp: string;
   actionLabel?: string;
   onAction?: () => void;
@@ -179,7 +179,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     if (!options?.silent) {
       let soundKind: NotificationSoundKind = 'notification';
-      if (options?.severity === 'High') soundKind = 'alert-high';
+      if (options?.severity === 'Critical' || options?.severity === 'High') soundKind = 'alert-high';
       else if (options?.severity === 'Medium') soundKind = 'alert-medium';
       else if (options?.severity === 'Low') soundKind = 'alert-low';
       else if (type === 'error') soundKind = 'error';
@@ -207,11 +207,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const announceIncomingAlert = useCallback(
     (alert: Partial<AlertItem> & { alert_uid: string; title?: string; message?: string; severity?: string }) => {
-      const sev =
-        alert.severity === 'High' || alert.severity === 'Medium' || alert.severity === 'Low'
-          ? alert.severity
-          : 'Medium';
-      const toastType: ToastItem['type'] = sev === 'High' ? 'error' : sev === 'Medium' ? 'warning' : 'info';
+      const sev = alert.severity ?? 'Medium';
+      const toastType: ToastItem['type'] =
+        sev === 'Critical' || sev === 'High' ? 'error' : sev === 'Medium' ? 'warning' : 'info';
       notify(toastType, alert.message || 'New warehouse alert triggered.', {
         title: alert.title || 'New Alert',
         severity: sev,
@@ -675,7 +673,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         className="fixed top-20 right-4 sm:right-6 z-50 flex flex-col gap-2.5 w-[calc(100vw-2rem)] max-w-sm pointer-events-none"
       >
         {toasts.map((t) => {
-          const isHigh = t.severity === 'High' || t.type === 'error';
+          const isHigh = t.severity === 'Critical' || t.severity === 'High' || t.type === 'error';
           const isWarn = t.severity === 'Medium' || t.type === 'warning';
           const isSuccess = t.type === 'success';
           const accentBar = isHigh
@@ -684,14 +682,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ? 'bg-amber-500'
             : isSuccess
             ? 'bg-emerald-600'
-            : 'bg-[#C2410C]';
+            : 'bg-[#0D597C]';
           const iconWrap = isHigh
             ? 'bg-red-50 text-red-600 border-red-200'
             : isWarn
             ? 'bg-amber-50 text-amber-600 border-amber-200'
             : isSuccess
             ? 'bg-emerald-50 text-emerald-600 border-emerald-200'
-            : 'bg-[#FFF1E6] text-[#C2410C] border-[#FED7AA]';
+            : 'bg-[#EBF6FB] text-[#0D597C] border-[#B6DFEF]';
 
           return (
             <div
@@ -729,7 +727,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                     {t.severity ? (
                       <span
                         className={`text-[11px] font-semibold ${
-                          isHigh ? 'text-red-700' : isWarn ? 'text-amber-800' : 'text-[#C2410C]'
+                          isHigh ? 'text-red-700' : isWarn ? 'text-amber-800' : 'text-[#0D597C]'
                         }`}
                       >
                         {t.severity} severity
@@ -744,7 +742,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                           t.onAction?.();
                           setToasts((prev) => prev.filter((x) => x.id !== t.id));
                         }}
-                        className="text-xs font-semibold text-[#C2410C] hover:text-[#9A3412] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C] rounded"
+                        className="text-xs font-semibold text-[#0D597C] hover:text-[#09415B] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C] rounded"
                       >
                         {t.actionLabel} →
                       </button>
@@ -757,7 +755,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 type="button"
                 onClick={() => setToasts((prev) => prev.filter((x) => x.id !== t.id))}
                 aria-label="Dismiss notification"
-                className="p-1 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-[#F4F6FA] shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+                className="p-1 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-[#F4F6FA] shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
               >
                 <X className="w-3.5 h-3.5" aria-hidden="true" />
               </button>

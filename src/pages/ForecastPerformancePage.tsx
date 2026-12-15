@@ -212,7 +212,7 @@ export const ForecastPerformancePage: React.FC = () => {
                   aria-label="Held-out grouping strategy"
                   value={splitBy}
                   onChange={(e) => setSplitBy(e.target.value as 'day' | 'site' | 'location')}
-                  className="rounded bg-transparent font-semibold text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+                  className="rounded bg-transparent font-semibold text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
                 >
                   <option value="day">By Day</option>
                   <option value="site">By Site</option>
@@ -224,7 +224,7 @@ export const ForecastPerformancePage: React.FC = () => {
                 type="button"
                 disabled={evaluating}
                 onClick={handleRunEvaluation}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#C2410C] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#9A3412] disabled:opacity-60 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#0D597C] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#09415B] disabled:opacity-60 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
               >
                 <Play className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>{evaluating ? 'Evaluating…' : 'Run Evaluation'}</span>
@@ -234,7 +234,7 @@ export const ForecastPerformancePage: React.FC = () => {
                 type="button"
                 disabled={rebuilding}
                 onClick={handleRebuildRouteHistory}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${rebuilding ? 'animate-spin' : ''}`} aria-hidden="true" />
                 <span>{rebuilding ? 'Rebuilding…' : 'Refresh History'}</span>
@@ -379,7 +379,7 @@ export const ForecastPerformancePage: React.FC = () => {
             <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-3">
               <div>
                 <h2 className="text-sm font-bold text-slate-950 flex items-center gap-2">
-                  <BarChart3 className="w-4 h-4 text-[#C2410C]" aria-hidden="true" />
+                  <BarChart3 className="w-4 h-4 text-[#0D597C]" aria-hidden="true" />
                   <span>Evaluated Accuracy &amp; {baselineName} Comparison</span>
                 </h2>
                 <p className="text-xs text-slate-600 mt-0.5">
@@ -669,7 +669,7 @@ export const ForecastPerformancePage: React.FC = () => {
             {data.model_card && (
               <section className="app-panel p-5 space-y-3">
                 <h2 className="text-sm font-bold text-slate-950 flex items-center gap-2">
-                  <FileCheck2 className="w-4 h-4 text-[#C2410C]" aria-hidden="true" />
+                  <FileCheck2 className="w-4 h-4 text-[#0D597C]" aria-hidden="true" />
                   <span>Model Card</span>
                 </h2>
                 <dl className="space-y-2.5 text-xs">
@@ -705,7 +705,7 @@ export const ForecastPerformancePage: React.FC = () => {
               <section className="app-panel p-5 space-y-3">
                 <div>
                   <h2 className="text-sm font-bold text-slate-950 flex items-center gap-2">
-                    <AlertCircle className="w-4 h-4 text-[#C2410C]" aria-hidden="true" />
+                    <AlertCircle className="w-4 h-4 text-[#0D597C]" aria-hidden="true" />
                     <span>Validation Status</span>
                   </h2>
                   <p className="text-xs text-slate-600 mt-0.5">
@@ -734,10 +734,10 @@ export const ForecastPerformancePage: React.FC = () => {
               aria-expanded={runbookOpen}
               aria-controls="physical-verification-runbook"
               onClick={() => setRunbookOpen((prev) => !prev)}
-              className="w-full px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-slate-50 transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#C2410C]"
+              className="w-full px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-slate-50 transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#0D597C]"
             >
               <div className="flex items-start gap-2.5 min-w-0">
-                <ClipboardCheck className="w-4 h-4 text-[#C2410C] shrink-0 mt-0.5" aria-hidden="true" />
+                <ClipboardCheck className="w-4 h-4 text-[#0D597C] shrink-0 mt-0.5" aria-hidden="true" />
                 <div>
                   <h2 className="text-sm font-bold text-slate-950">
                     Physical Verification Protocol (Field Runbook)

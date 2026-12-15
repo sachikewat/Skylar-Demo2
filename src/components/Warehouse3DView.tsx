@@ -232,8 +232,8 @@ function buildCartGroup(): CartVisualHandle {
 
   const wheelMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.75, metalness: 0.2 });
   const frameMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.4, metalness: 0.75 });
-  const chassisMat = new THREE.MeshStandardMaterial({ color: 0xea580c, roughness: 0.38, metalness: 0.18 });
-  const trimMat = new THREE.MeshStandardMaterial({ color: 0xfb923c, roughness: 0.35, metalness: 0.2 });
+  const chassisMat = new THREE.MeshStandardMaterial({ color: 0x0d597c, roughness: 0.38, metalness: 0.18 });
+  const trimMat = new THREE.MeshStandardMaterial({ color: 0x4dc0eb, roughness: 0.35, metalness: 0.2 });
   const cargoMat = new THREE.MeshStandardMaterial({ color: 0xe2a86b, roughness: 0.85, metalness: 0.02 });
   const tapeMat = new THREE.MeshStandardMaterial({ color: 0xfef3c7, roughness: 0.6, metalness: 0.05 });
 
@@ -296,7 +296,7 @@ function buildCartGroup(): CartVisualHandle {
   const pulseGeo = new THREE.RingGeometry(0.54, 0.66, 32);
   pulseGeo.rotateX(-Math.PI / 2);
   const pulseMat = new THREE.MeshBasicMaterial({
-    color: 0xea580c,
+    color: 0x33a7d2,
     transparent: true,
     opacity: 0.45,
     side: THREE.DoubleSide,
@@ -874,7 +874,7 @@ export const Warehouse3DView: React.FC<Warehouse3DViewProps> = ({
 
       // Highlight trim around focused or active asset's zone
       if (focusedZoneId === zone.id) {
-        const edgeMat = new THREE.LineBasicMaterial({ color: 0xea580c });
+        const edgeMat = new THREE.LineBasicMaterial({ color: 0x33a7d2 });
         const rectPts = [
           new THREE.Vector3(xStart + 0.08, 0.04, -WH_DEP / 2 + 0.2),
           new THREE.Vector3(xStart + bayW - 0.08, 0.04, -WH_DEP / 2 + 0.2),
@@ -988,11 +988,11 @@ export const Warehouse3DView: React.FC<Warehouse3DViewProps> = ({
       handle.stale = stale;
       handle.isAnomaly = isAnomaly;
 
-      const bodyColor = stale ? 0x64748b : isAnomaly ? 0xd97706 : 0xea580c;
-      const trimColor = isSelected ? 0xfef08a : stale ? 0x94a3b8 : isAnomaly ? 0xfbbf24 : 0xfb923c;
+      const bodyColor = stale ? 0x64748b : isAnomaly ? 0xd97706 : 0x0d597c;
+      const trimColor = isSelected ? 0xfef08a : stale ? 0x94a3b8 : isAnomaly ? 0xfbbf24 : 0x4dc0eb;
       handle.chassisMat.color.setHex(bodyColor);
       handle.trimMat.color.setHex(trimColor);
-      handle.pulseMat.color.setHex(isAnomaly ? 0xd97706 : 0xea580c);
+      handle.pulseMat.color.setHex(isAnomaly ? 0xd97706 : 0x33a7d2);
       handle.group.scale.setScalar(isSelected ? 1.12 : 1.0);
     }
 
@@ -1089,8 +1089,8 @@ export const Warehouse3DView: React.FC<Warehouse3DViewProps> = ({
                   onClick={() => onSelectZone(activeZone ? 'ALL' : zone.id)}
                   className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-semibold shadow-xs whitespace-nowrap transition-colors ${
                     activeZone
-                      ? 'border-orange-600 bg-orange-600 text-white'
-                      : 'border-slate-200 bg-white/95 text-slate-800 hover:border-orange-400'
+                      ? 'border-[#0D597C] bg-[#0D597C] text-white'
+                      : 'border-slate-200 bg-white/95 text-slate-800 hover:border-[#33A7D2]'
                   }`}
                 >
                   <span
@@ -1100,7 +1100,7 @@ export const Warehouse3DView: React.FC<Warehouse3DViewProps> = ({
                     }`}
                   />
                   <span>{zone.name}</span>
-                  <span className={`font-mono text-[10px] tabular-nums ${activeZone ? 'text-orange-100' : 'text-slate-500'}`}>
+                  <span className={`font-mono text-[10px] tabular-nums ${activeZone ? 'text-[#EBF6FB]' : 'text-slate-500'}`}>
                     · {zoneAssetCount}
                   </span>
                 </button>
@@ -1137,12 +1137,12 @@ export const Warehouse3DView: React.FC<Warehouse3DViewProps> = ({
                 aria-label={`${asset.name} in ${zone.name}`}
                 onClick={() => onSelectAsset(asset.asset_id)}
                 style={{ left: 0, top: 0, opacity: 0 }}
-                className={`pointer-events-auto absolute inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-bold shadow-sm whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orange-600 ${
+                className={`pointer-events-auto absolute inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-bold shadow-sm whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C] ${
                   active
-                    ? 'border-orange-700 bg-[#EA580C] text-white'
+                    ? 'border-[#09415B] bg-[#0D597C] text-white'
                     : isAnomaly
                     ? 'border-amber-700 bg-amber-950 text-amber-100 hover:bg-amber-900'
-                    : 'border-slate-800 bg-slate-900/95 text-white hover:border-orange-500 hover:bg-slate-800'
+                    : 'border-slate-800 bg-slate-900/95 text-white hover:border-[#33A7D2] hover:bg-slate-800'
                 }`}
               >
                 <span className="font-mono text-[10px] opacity-80">{globalIndex}</span>
@@ -1179,8 +1179,8 @@ export const Warehouse3DView: React.FC<Warehouse3DViewProps> = ({
                     onClick={() => handleSelectCameraPreset(preset)}
                     className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors ${
                       active
-                        ? 'bg-[#EA580C] text-white shadow-2xs'
-                        : 'text-slate-700 hover:bg-orange-50 hover:text-orange-950'
+                        ? 'bg-[#0D597C] text-white shadow-2xs'
+                        : 'text-slate-700 hover:bg-[#EBF6FB] hover:text-[#0A4662]'
                     }`}
                   >
                     {preset.label}

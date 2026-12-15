@@ -16,6 +16,6 @@ export function presentAnalyticsText(key: string, value: unknown): unknown {
     .replace(/Markov transition baseline still accumulating training observations/gi, 'More route history is needed')
     .replace(/Insufficient Markov training data/gi, 'Insufficient route history')
     .replace(/Dwell (\d+s) > max_dwell_sec (\d+s) in (.+)/gi, 'Time in $3 reached $1, above the $2 limit')
-    .replace(/Battery (\d+)% < (\d+)% threshold/gi, 'Battery is $1%, below the $2% threshold')
+    .replace(/Battery (\d+(?:\.\d+)?)% < (\d+)% threshold/gi, 'Battery is $1%, below the $2% threshold')
     .replace(/Dynamic accelerometer magnitude delta > 4.2 m\/s² on (.+)/gi, 'An unusually strong movement was detected on $1');
 }

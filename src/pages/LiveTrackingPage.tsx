@@ -25,7 +25,7 @@ interface AssetDetailPayload {
   recentRssi: Array<{ gateway_id: string; ts_utc: string; rssi_dbm: number; accel_x: number | null; accel_y: number | null; accel_z: number | null }>;
 }
 
-const signalColors = ['#ea580c', '#0369a1', '#047857', '#b45309', '#be185d'];
+const signalColors = ['#0D597C', '#0369a1', '#047857', '#b45309', '#be185d'];
 const signalTime = new Intl.DateTimeFormat(undefined, {
   hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
 });
@@ -56,7 +56,7 @@ function SignalHistory({ samples, simulated }: {
     <section aria-label="BLE signal history" className="min-w-0 rounded-lg border border-slate-200 p-3">
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
         <h4 className="text-sm font-semibold text-slate-900">BLE signal history</h4>
-        {simulated && <span className="text-xs font-semibold text-orange-700">Simulated data</span>}
+        {simulated && <span className="text-xs font-semibold text-[#0D597C]">Simulated data</span>}
       </div>
       {readings.length === 0 ? (
         <p className="mt-2 text-xs text-slate-600">No signal readings for this asset yet.</p>
@@ -100,10 +100,10 @@ function SignalHistory({ samples, simulated }: {
 }
 
 const segmentedButton =
-  'inline-flex min-h-9 items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-orange-600 aria-pressed:bg-white aria-pressed:text-slate-950 aria-pressed:shadow-xs text-slate-600 hover:text-slate-950';
+  'inline-flex min-h-9 items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#0D597C] aria-pressed:bg-white aria-pressed:text-slate-950 aria-pressed:shadow-xs text-slate-600 hover:text-slate-950';
 
 const assetListButton =
-  'inline-flex min-h-11 items-center gap-3 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-left text-xs font-semibold text-slate-900 transition-colors hover:border-orange-300 hover:bg-orange-50/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orange-600 aria-pressed:border-orange-500 aria-pressed:bg-orange-50';
+  'inline-flex min-h-11 items-center gap-3 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-left text-xs font-semibold text-slate-900 transition-colors hover:border-[#7CC5E3] hover:bg-[#EBF6FB]/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C] aria-pressed:border-[#33A7D2] aria-pressed:bg-[#EBF6FB]';
 
 function WarehouseView({ zones, gateways, assets, dataMode, selectedAssetId, onSelect, onOpenZoneModal }: {
   zones: Zone[];
@@ -125,7 +125,7 @@ function WarehouseView({ zones, gateways, assets, dataMode, selectedAssetId, onS
   const gatewaysForZone = (zoneId: number) => gateways.filter((g) => gatewayIdsFor(g).includes(zoneId));
 
   if (!ordered.length) {
-    return <p className="rounded-xl bg-orange-50 p-5 text-sm text-slate-700">Add a warehouse zone to display the live 3D view.</p>;
+    return <p className="rounded-xl bg-[#EBF6FB] p-5 text-sm text-slate-700">Add a warehouse zone to display the live 3D view.</p>;
   }
 
   const coveredZoneCount = ordered.filter((z) => gatewaysForZone(z.id).some((g) => String(g.status).toUpperCase() === 'ONLINE')).length;
@@ -159,7 +159,7 @@ function WarehouseView({ zones, gateways, assets, dataMode, selectedAssetId, onS
             {coveredZoneCount}/{ordered.length} zones online
           </span>
           <span aria-hidden="true">·</span>
-          <span className={dataMode === 'DEMO' ? 'font-semibold text-orange-700' : 'font-semibold text-emerald-700'}>
+          <span className={dataMode === 'DEMO' ? 'font-semibold text-[#0D597C]' : 'font-semibold text-emerald-700'}>
             {dataMode === 'DEMO' ? 'Simulated telemetry' : 'Live BLE feed'}
           </span>
         </div>
@@ -189,8 +189,8 @@ function WarehouseView({ zones, gateways, assets, dataMode, selectedAssetId, onS
                 onClick={() => onSelect(a.asset_id)}
                 className={`rounded border px-2 py-0.5 font-mono text-[11px] transition-colors ${
                   a.asset_id === selectedAssetId
-                    ? 'border-orange-600 bg-orange-600 text-white'
-                    : 'border-slate-200 bg-white text-slate-800 hover:border-orange-300'
+                    ? 'border-[#0D597C] bg-[#0D597C] text-white'
+                    : 'border-slate-200 bg-white text-slate-800 hover:border-[#7CC5E3]'
                 }`}
               >
                 {a.name}
@@ -206,7 +206,7 @@ function WarehouseView({ zones, gateways, assets, dataMode, selectedAssetId, onS
               <span className="h-2 w-2 rounded-full bg-amber-500" aria-hidden="true" /> Offline
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-full bg-[#EA580C]" aria-hidden="true" /> Active cart
+              <span className="h-2 w-2 rounded-full bg-[#0D597C]" aria-hidden="true" /> Active cart
             </span>
           </div>
         )}
@@ -228,7 +228,7 @@ function WarehouseView({ zones, gateways, assets, dataMode, selectedAssetId, onS
               aria-pressed={asset.asset_id === selectedAssetId}
               className={assetListButton}
             >
-              <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-orange-100 font-mono text-xs font-bold text-orange-950" aria-hidden="true">
+              <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-[#DCF0F9] font-mono text-xs font-bold text-[#0A4662]" aria-hidden="true">
                 {index + 1}
               </span>
               <span className="min-w-0 flex-1">
@@ -534,7 +534,7 @@ export const LiveTrackingPage: React.FC = () => {
           {dataMode === 'LIVE' && canManageAssets && (
             <button
               onClick={() => openQuickAssetModal()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-orange-600 hover:bg-orange-700 rounded-lg"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#0D597C] hover:bg-[#09415B] rounded-lg"
             >
               <Plus className="w-3.5 h-3.5" /> Add Asset
             </button>
@@ -570,7 +570,7 @@ export const LiveTrackingPage: React.FC = () => {
             </div>
             {dataMode === 'LIVE' && canManageGateways && (
               <details className="border-t border-slate-100 pt-2">
-                <summary className="cursor-pointer font-semibold text-orange-900">Gateway tools{unmappedGateways.length > 0 ? ' · ' + unmappedGateways.length + ' unmapped' : ''}</summary>
+                <summary className="cursor-pointer font-semibold text-[#09415B]">Gateway tools{unmappedGateways.length > 0 ? ' · ' + unmappedGateways.length + ' unmapped' : ''}</summary>
                 <div className="mt-2 space-y-2">
                   <div className="flex flex-wrap items-center gap-2"><span>Gateway API</span><StatusLabel label={bleLatestStatus} /></div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -578,7 +578,7 @@ export const LiveTrackingPage: React.FC = () => {
                     type="button"
                     disabled={refreshingApi}
                     onClick={handleRefreshLiveApi}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 font-medium text-white bg-orange-600 hover:bg-orange-700 rounded-lg disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 font-medium text-white bg-[#0D597C] hover:bg-[#09415B] rounded-lg disabled:opacity-50"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${refreshingApi ? 'animate-spin' : ''}`} />
                     {refreshingApi ? 'Syncing...' : 'Sync Now'}
@@ -627,7 +627,7 @@ export const LiveTrackingPage: React.FC = () => {
                       type="button"
                       disabled={savingZoneGw}
                       onClick={() => assignGatewayToAllZones(gw.gateway_id)}
-                      className="px-2 py-0.5 text-[11px] font-medium bg-orange-600 hover:bg-orange-700 disabled:opacity-50 text-white rounded"
+                      className="px-2 py-0.5 text-[11px] font-medium bg-[#0D597C] hover:bg-[#09415B] disabled:opacity-50 text-white rounded"
                     >
                       All Zones
                     </button>
@@ -639,7 +639,7 @@ export const LiveTrackingPage: React.FC = () => {
             {/* Quick-Bind BLE Tags when unlinked */}
             {dataMode === 'LIVE' && unassignedBeacons.length > 0 && (
               <details className="border-t border-slate-100 pt-2">
-                <summary className="cursor-pointer text-xs font-semibold text-orange-900">Unbound tags ({unassignedBeacons.length})</summary>
+                <summary className="cursor-pointer text-xs font-semibold text-[#09415B]">Unbound tags ({unassignedBeacons.length})</summary>
                 <div className="mt-2 flex flex-wrap items-center gap-2">
                 {unassignedBeacons.slice(0, 5).map((b) => (
                   <button
@@ -708,7 +708,7 @@ export const LiveTrackingPage: React.FC = () => {
       </div>
 
           {loading && !floorData ? (
-            <div className="h-52 rounded-xl bg-orange-50 motion-safe:animate-pulse" aria-label="Loading warehouse map" />
+            <div className="h-52 rounded-xl bg-[#EBF6FB] motion-safe:animate-pulse" aria-label="Loading warehouse map" />
           ) : floorError && !floorData ? null : mapView === '3d' ? (
             <WarehouseView key={dataMode} zones={safeZones} gateways={safeGateways} assets={filteredAssets}
               dataMode={dataMode} selectedAssetId={selectedAssetId} onSelect={setSelectedAssetId} onOpenZoneModal={canManageGateways ? openZoneGatewayModal : undefined} />
@@ -738,7 +738,7 @@ export const LiveTrackingPage: React.FC = () => {
                             <Plus className="w-3 h-3" /> Gateways
                           </button>
                           <div className="text-right">
-                            <div className="text-lg font-mono font-bold tabular-nums text-orange-700">{zoneAssets.length}</div>
+                            <div className="text-lg font-mono font-bold tabular-nums text-[#0D597C]">{zoneAssets.length}</div>
                             <div className="text-[11px] text-slate-500">Assets</div>
                           </div>
                         </div>
@@ -766,7 +766,7 @@ export const LiveTrackingPage: React.FC = () => {
                               >
                                 <div className="flex items-center justify-between gap-2">
                                   <span className="inline-flex items-center gap-1.5 font-mono text-slate-800 truncate">
-                                    <Router className="w-3.5 h-3.5 text-orange-600 shrink-0" />
+                                    <Router className="w-3.5 h-3.5 text-[#0D597C] shrink-0" />
                                     {gw.gateway_id}
                                   </span>
                                   <StatusLabel label={gw.status} />
@@ -792,7 +792,7 @@ export const LiveTrackingPage: React.FC = () => {
                                       <button
                                         type="button"
                                         onClick={() => setActivePage('gateways')}
-                                        className="px-1.5 py-0.5 text-[10px] font-medium text-orange-600 hover:underline"
+                                        className="px-1.5 py-0.5 text-[10px] font-medium text-[#0D597C] hover:underline"
                                       >
                                         Setup
                                       </button>
@@ -820,15 +820,15 @@ export const LiveTrackingPage: React.FC = () => {
                                 onClick={() => setSelectedAssetId(asset.asset_id)}
                                 className={`w-full text-left p-3 rounded-xl border transition-all ${
                                   isSelected
-                                    ? 'bg-orange-50 border-orange-500 shadow-xs'
+                                    ? 'bg-[#EBF6FB] border-[#33A7D2] shadow-xs'
                                     : isAlert
                                     ? 'bg-white border-red-300 hover:border-red-400'
-                                    : 'bg-white border-slate-200 hover:border-orange-400'
+                                    : 'bg-white border-slate-200 hover:border-[#33A7D2]'
                                 }`}
                               >
                                 <div className="flex items-center justify-between gap-2">
                                   <span className="inline-flex items-center gap-2 font-mono text-xs font-bold text-slate-900">
-                                    <Package className={`w-4 h-4 ${isAlert ? 'text-red-600' : 'text-orange-600'}`} />
+                                    <Package className={`w-4 h-4 ${isAlert ? 'text-red-600' : 'text-[#0D597C]'}`} />
                                     {asset.asset_id}
                                   </span>
                                   <StatusLabel label={asset.anomaly_status} />
@@ -895,7 +895,7 @@ export const LiveTrackingPage: React.FC = () => {
           <div id="live-asset-inspector" className="app-panel min-w-0 scroll-mt-24 space-y-4 p-4 sm:p-5">
             <div className="flex items-start justify-between gap-2 pb-3 border-b border-slate-200">
               <div>
-                <div className="text-xs font-mono text-orange-700 font-semibold">{selectedAsset.asset.asset_id}</div>
+                <div className="text-xs font-mono text-[#0D597C] font-semibold">{selectedAsset.asset.asset_id}</div>
                 <h3 className="text-base font-bold text-slate-900">{selectedAsset.asset.name}</h3>
                 <div className="text-xs text-slate-500">
                   {selectedAsset.asset.asset_type} · Beacon {selectedAsset.asset.beacon_id || 'None'}
@@ -943,7 +943,7 @@ export const LiveTrackingPage: React.FC = () => {
                   <span className="font-semibold text-slate-900">Predicted Dispatch ETA</span>
                   <StatusLabel label={selectedAsset.eta.delay_risk} />
                 </div>
-                <div className="font-mono text-sm font-bold text-orange-700">
+                <div className="font-mono text-sm font-bold text-[#0D597C]">
                   {selectedAsset.eta.is_data_insufficient || selectedAsset.eta.predicted_dispatch_sec < 0
                     ? 'Data Insufficient'
                     : selectedAsset.eta.predicted_dispatch_sec === 0
@@ -1217,7 +1217,7 @@ export const LiveTrackingPage: React.FC = () => {
                               type="button"
                               disabled={savingZoneGw}
                               onClick={() => assignExistingGatewayToZone(gw.gateway_id, zoneModalTarget)}
-                              className="px-2.5 py-1 text-[11px] font-medium bg-orange-600 hover:bg-orange-700 disabled:opacity-50 text-white rounded"
+                              className="px-2.5 py-1 text-[11px] font-medium bg-[#0D597C] hover:bg-[#09415B] disabled:opacity-50 text-white rounded"
                             >
                               Assign to {zoneModalTarget.name}
                             </button>
@@ -1321,7 +1321,7 @@ export const LiveTrackingPage: React.FC = () => {
                   <button
                     type="submit"
                     disabled={savingZoneGw}
-                    className="px-3.5 py-1.5 text-xs font-medium bg-orange-600 hover:bg-orange-700 disabled:opacity-60 text-white rounded-lg"
+                    className="px-3.5 py-1.5 text-xs font-medium bg-[#0D597C] hover:bg-[#09415B] disabled:opacity-60 text-white rounded-lg"
                   >
                     {savingZoneGw ? 'Saving...' : `Create in ${zoneModalTarget.name}`}
                   </button>
@@ -1421,7 +1421,7 @@ export const LiveTrackingPage: React.FC = () => {
               <button
                 type="submit"
                 disabled={savingAsset}
-                className="px-4 py-2 text-xs font-medium bg-orange-600 hover:bg-orange-700 disabled:opacity-60 text-white rounded-lg"
+                className="px-4 py-2 text-xs font-medium bg-[#0D597C] hover:bg-[#09415B] disabled:opacity-60 text-white rounded-lg"
               >
                 {savingAsset ? 'Saving...' : 'Register Asset'}
               </button>

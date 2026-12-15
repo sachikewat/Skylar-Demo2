@@ -25,6 +25,8 @@ interface AnomaliesResponse {
   movementEvidence?: { sample_size: number; last_observed_utc: string | null };
   analyticsMeta?: AnalyticsProvenanceMeta;
   dataSufficiency?: DataSufficiencyReport;
+  methodology?: { enabled: boolean; threshold: number };
+  markovSummary?: { total_transitions: number; min_required_transitions: number; learning_status: string };
 }
 
 export const AnomaliesPage: React.FC = () => {
@@ -144,11 +146,73 @@ export const AnomaliesPage: React.FC = () => {
           onClick={() =>
             exportRowsToCsv(`anomalies_${dataMode.toLowerCase()}.csv`, filtered as unknown as Array<Record<string, unknown>>)
           }
-          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
         >
           <Download className="w-3.5 h-3.5" aria-hidden="true" /> Export Incidents CSV
         </button>
       </div>
+
+      <details open className="group rounded-xl border border-slate-200 bg-white px-4 py-3.5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+        <summary className="cursor-pointer flex flex-wrap items-center justify-between gap-2 text-sm font-semibold text-slate-900 focus-visible:outline-2 focus-visible:outline-[#0D597C] dark:text-slate-100">
+          <span>How anomalies are detected and evaluated</span>
+          <span className="flex flex-wrap items-center gap-2 text-xs font-normal">
+            {data?.methodology && (
+              <span className="rounded-md bg-[#EBF6FB] border border-[#B6DFEF] px-2 py-0.5 font-mono font-semibold text-[#09415B]">
+                {data.methodology.enabled ? `Alert at ≥ ${data.methodology.threshold}/100` : 'Detection paused'}
+              </span>
+            )}
+            {data?.markovSummary && (
+              <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                Markov: {data.markovSummary.total_transitions}/{data.markovSummary.min_required_transitions} transitions ({data.markovSummary.learning_status === 'ACTIVE' ? 'Active' : 'Learning'})
+              </span>
+            )}
+          </span>
+        </summary>
+
+        <div className="mt-4 space-y-4">
+          <ol className="grid list-inside list-decimal gap-3 text-xs leading-relaxed text-slate-700 dark:text-slate-300 md:grid-cols-2">
+            <li className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
+              <strong>Establish movement.</strong> After at least two non-duplicate BLE observations inside a 15s RSSI softmax window, compare the estimated zone (transition confidence ≥ 52%; top-2 gateway margin &lt; 3.5 dB flags Needs Check) and asset route against the configured workflow.
+            </li>
+            <li className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
+              <strong>Apply deterministic rules.</strong> Score Sequence Regression (90), Out-of-Sequence / Skipped Stage (88), Route Deviation (85), Repeated Zone Visit (76), Extended Dwell (&gt; zone max_dwell_sec, 65–95), and Irregular IMU Movement (accelerometer delta &gt; 4.2 m/s², 78).
+            </li>
+            <li className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
+              <strong>Score transition rarity (Markov).</strong> A first-order Laplace-smoothed Markov chain (α = 1.0) learns zone transition probabilities across Receiving, Storage, Dispatch, and Other. Rare or unseen transitions produce higher surprisal scores.
+              {data?.markovSummary && (
+                <> ({data.markovSummary.total_transitions}/{data.markovSummary.min_required_transitions} transitions recorded.)</>
+              )}
+            </li>
+            <li className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
+              <strong>Combine &amp; classify severity.</strong> When Markov is active, Composite Score = 0.55 × Markov + 0.45 × Rules (otherwise 100% Rules). Qualifying incidents (≥ {data?.methodology?.threshold ?? 60}) are classified as <strong>High (≥ 75)</strong>, <strong>Medium (45–74)</strong>, or <strong>Low (&lt; 45)</strong>.
+            </li>
+          </ol>
+
+          <div className="grid gap-2 text-[11px] sm:grid-cols-3">
+            <div className="rounded-lg border border-slate-200 px-3 py-2 dark:border-slate-800">
+              <div className="font-semibold text-slate-900 dark:text-slate-100">Grouped Validation Splits</div>
+              <div className="text-slate-600 dark:text-slate-400">Ground-truth labels grouped by day, site, or location to prevent temporal/spatial leakage across train and eval sets.</div>
+            </div>
+            <div className="rounded-lg border border-slate-200 px-3 py-2 dark:border-slate-800">
+              <div className="font-semibold text-slate-900 dark:text-slate-100">Classification &amp; Calibration Metrics</div>
+              <div className="text-slate-600 dark:text-slate-400">Precision, Recall, F1, false alerts/shift, missed-anomaly rate, Wilson 95% CIs, ECE reliability bins, and Risk-Coverage curves.</div>
+            </div>
+            <div className="rounded-lg border border-slate-200 px-3 py-2 dark:border-slate-800">
+              <div className="font-semibold text-slate-900 dark:text-slate-100">Baseline Significance &amp; Isolation</div>
+              <div className="text-slate-600 dark:text-slate-400">Exact paired McNemar test compares Markov vs. Rules-only baseline; REAL and SIMULATED datasets remain strictly isolated.</div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3 text-xs leading-relaxed text-slate-700 dark:border-slate-800 dark:text-slate-300">
+            <p className="max-w-3xl">
+              <strong>Review &amp; auditability:</strong> Open any incident row below to inspect its exact trigger condition, component Markov/Rules scores, localization confidence, and supporting raw packets before acknowledging or resolving.
+            </p>
+            <button type="button" onClick={() => setActivePage('forecast-performance')} className="inline-flex items-center gap-1 rounded-lg bg-[#EBF6FB] border border-[#B6DFEF] px-3 py-1.5 font-semibold text-[#09415B] hover:bg-[#DCF0F9] focus-visible:outline-2 focus-visible:outline-[#0D597C]">
+              Open Forecast Performance
+            </button>
+          </div>
+        </div>
+      </details>
 
       {data?.analyticsMeta && (
         <AnalyticsProvenanceBar meta={data.analyticsMeta} label="Route Anomaly Detection basis" />
@@ -168,7 +232,7 @@ export const AnomaliesPage: React.FC = () => {
           <button
             type="button"
             onClick={() => setActivePage('gateways')}
-            className="px-3 py-1.5 font-semibold bg-[#C2410C] hover:bg-[#9A3412] text-white rounded-lg shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+            className="px-3 py-1.5 font-semibold bg-[#0D597C] hover:bg-[#09415B] text-white rounded-lg shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
           >
             Configure Gateway Zones
           </button>
@@ -185,14 +249,14 @@ export const AnomaliesPage: React.FC = () => {
             placeholder="Search Anomaly ID, Asset, Trigger, Type..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="w-full pl-9 pr-3 py-1.5 text-sm bg-white border border-slate-300 text-slate-900 placeholder:text-slate-600 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+            className="w-full pl-9 pr-3 py-1.5 text-sm bg-white border border-slate-300 text-slate-900 placeholder:text-slate-600 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
           />
         </div>
         <select
           aria-label="Filter by severity"
           value={severityFilter}
           onChange={(e) => setSeverityFilter(e.target.value)}
-          className="text-sm border border-slate-300 rounded-lg px-3 py-1.5 bg-white text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+          className="text-sm border border-slate-300 rounded-lg px-3 py-1.5 bg-white text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
         >
           <option value="ALL">All Severities</option>
           <option value="High">High</option>
@@ -203,7 +267,7 @@ export const AnomaliesPage: React.FC = () => {
           aria-label="Filter by status"
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value)}
-          className="text-sm border border-slate-300 rounded-lg px-3 py-1.5 bg-white text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+          className="text-sm border border-slate-300 rounded-lg px-3 py-1.5 bg-white text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
         >
           <option value="ALL">All Statuses</option>
           <option value="Open">Open</option>
@@ -255,7 +319,7 @@ export const AnomaliesPage: React.FC = () => {
                           key={an.anomaly_uid}
                           onClick={(e) => handleRowPointerClick(e, an.anomaly_uid)}
                           className={`cursor-pointer transition-colors ${
-                            isSelected ? 'bg-[#FFF7ED]' : 'hover:bg-slate-50'
+                            isSelected ? 'bg-[#EBF6FB]' : 'hover:bg-slate-50'
                           }`}
                         >
                           <th scope="row" className="py-2.5 px-4 text-left font-normal">
@@ -267,7 +331,7 @@ export const AnomaliesPage: React.FC = () => {
                                 e.stopPropagation();
                                 setSelectedUid(an.anomaly_uid);
                               }}
-                              className="inline-flex items-center rounded px-1 -mx-1 py-0.5 font-mono font-semibold text-[#C2410C] hover:text-[#9A3412] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+                              className="inline-flex items-center rounded px-1 -mx-1 py-0.5 font-mono font-semibold text-[#0D597C] hover:text-[#09415B] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
                             >
                               {an.anomaly_uid}
                             </button>
@@ -315,7 +379,7 @@ export const AnomaliesPage: React.FC = () => {
             >
               <div className="flex items-start justify-between gap-2 border-b border-slate-200 pb-3">
                 <div className="min-w-0">
-                  <div className="text-xs font-mono font-semibold text-[#C2410C]">
+                  <div className="text-xs font-mono font-semibold text-[#0D597C]">
                     {selected.anomaly_uid} · {selected.asset_id}
                   </div>
                   <h2 id="anomaly-detail-heading" className="text-base font-bold text-slate-900">
@@ -327,7 +391,7 @@ export const AnomaliesPage: React.FC = () => {
                     type="button"
                     onClick={() => setSelectedUid(null)}
                     aria-label={`Close details for ${selected.anomaly_uid}`}
-                    className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium text-slate-700 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+                    className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium text-slate-700 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
                   >
                     <X className="w-3.5 h-3.5" aria-hidden="true" /> Close
                   </button>
@@ -358,7 +422,7 @@ export const AnomaliesPage: React.FC = () => {
                   </div>
                   <div className="p-2 bg-slate-50 rounded-lg">
                     <div className="text-[11px] text-slate-600">Route History</div>
-                    <div className="text-sm font-bold text-[#C2410C]">{selected.markov_score}</div>
+                    <div className="text-sm font-bold text-[#0D597C]">{selected.markov_score}</div>
                   </div>
                   <div className="p-2 bg-slate-50 rounded-lg">
                     <div className="text-[11px] text-slate-600">Rules</div>
@@ -373,7 +437,7 @@ export const AnomaliesPage: React.FC = () => {
                   <span className="font-semibold text-slate-800">Actual Route:</span>{' '}
                   <span className="font-mono text-red-700">{selected.actual_route.join(' → ') || 'N/A'}</span>
                 </div>
-                <div className="p-2.5 bg-[#FFF7ED] border border-[#FED7AA] rounded-lg text-slate-900">
+                <div className="p-2.5 bg-[#EBF6FB] border border-[#B6DFEF] rounded-lg text-slate-900">
                   <strong>Recommended Action:</strong> {selected.recommended_action}
                 </div>
                 {(selected.abstention_reason || selected.uncertainty_note) && (
@@ -393,14 +457,14 @@ export const AnomaliesPage: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => void handleAction(selected.anomaly_uid, 'acknowledge')}
-                        className="px-2.5 py-1.5 text-xs font-medium bg-amber-50 border border-amber-300 text-amber-900 hover:bg-amber-100 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+                        className="px-2.5 py-1.5 text-xs font-medium bg-amber-50 border border-amber-300 text-amber-900 hover:bg-amber-100 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
                       >
                         Acknowledge
                       </button>
                       <button
                         type="button"
                         onClick={() => void handleAction(selected.anomaly_uid, 'investigate')}
-                        className="px-2.5 py-1.5 text-xs font-medium bg-[#FFF1E6] border border-[#FED7AA] text-[#9A3412] hover:bg-[#FFEDD5] rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+                        className="px-2.5 py-1.5 text-xs font-medium bg-[#EBF6FB] border border-[#B6DFEF] text-[#09415B] hover:bg-[#DCF0F9] rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
                       >
                         Investigate
                       </button>
@@ -409,7 +473,7 @@ export const AnomaliesPage: React.FC = () => {
                         onClick={() =>
                           void handleAction(selected.anomaly_uid, 'resolve', commentText || 'Resolved by operator')
                         }
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-emerald-700 text-white hover:bg-emerald-800 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-emerald-700 text-white hover:bg-emerald-800 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
                       >
                         <Check className="w-3 h-3" aria-hidden="true" /> Resolve
                       </button>
@@ -418,7 +482,7 @@ export const AnomaliesPage: React.FC = () => {
                         onClick={() =>
                           void handleAction(selected.anomaly_uid, 'dismiss', commentText || 'Dismissed as false positive')
                         }
-                        className="px-2.5 py-1.5 text-xs font-medium bg-slate-100 text-slate-800 hover:bg-slate-200 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+                        className="px-2.5 py-1.5 text-xs font-medium bg-slate-100 text-slate-800 hover:bg-slate-200 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
                       >
                         Dismiss
                       </button>
@@ -431,14 +495,14 @@ export const AnomaliesPage: React.FC = () => {
                         placeholder="Add operator note or resolution reason..."
                         value={commentText}
                         onChange={(e) => setCommentText(e.target.value)}
-                        className="flex-1 text-xs bg-white border border-slate-300 text-slate-900 placeholder:text-slate-600 rounded-lg px-2.5 py-1.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+                        className="flex-1 text-xs bg-white border border-slate-300 text-slate-900 placeholder:text-slate-600 rounded-lg px-2.5 py-1.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
                       />
                       <button
                         type="button"
                         onClick={() =>
                           commentText.trim() && void handleAction(selected.anomaly_uid, 'comment', commentText)
                         }
-                        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-slate-900 hover:bg-slate-800 text-white rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+                        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-slate-900 hover:bg-slate-800 text-white rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
                       >
                         <MessageSquare className="w-3 h-3" aria-hidden="true" /> Note
                       </button>

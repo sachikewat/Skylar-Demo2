@@ -257,7 +257,7 @@ export const OverviewPage: React.FC = () => {
         <button
           type="button"
           onClick={() => void reload()}
-          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#C2410C] hover:bg-[#9A3412] rounded-xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#0D597C] hover:bg-[#09415B] rounded-xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
         >
           <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" /> Retry
         </button>
@@ -395,12 +395,12 @@ export const OverviewPage: React.FC = () => {
     return (
       <section
         aria-labelledby="warehouse-setup-heading"
-        className={`app-panel overflow-hidden ${isFreshInstallation ? 'ring-1 ring-[#FDBA74]' : ''}`}
+        className={`app-panel overflow-hidden ${isFreshInstallation ? 'ring-1 ring-[#7CC5E3]' : ''}`}
       >
         <div className="px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 min-w-0">
             <div className="inline-flex items-center gap-2">
-              <ListChecks className="w-4 h-4 text-[#EA580C] shrink-0" aria-hidden="true" />
+              <ListChecks className="w-4 h-4 text-[#0D597C] shrink-0" aria-hidden="true" />
               <h2 id="warehouse-setup-heading" className="text-sm font-semibold text-slate-900">
                 {isFreshInstallation ? 'Commissioning checklist — start here' : 'Warehouse setup'}
               </h2>
@@ -408,9 +408,9 @@ export const OverviewPage: React.FC = () => {
             <span className="text-xs font-mono tabular-nums text-slate-600">
               {onboarding.completed_count}/{onboarding.total_steps} complete
             </span>
-            <div aria-hidden="true" className="w-20 sm:w-24 h-1.5 bg-[#FFEDD5] rounded-full overflow-hidden">
+            <div aria-hidden="true" className="w-20 sm:w-24 h-1.5 bg-[#DCF0F9] rounded-full overflow-hidden">
               <div
-                className="h-full bg-[#EA580C] rounded-full transition-all duration-300"
+                className="h-full bg-[#0D597C] rounded-full transition-all duration-300"
                 style={{
                   width: `${Math.round(
                     (onboarding.completed_count / Math.max(1, onboarding.total_steps)) * 100
@@ -428,7 +428,7 @@ export const OverviewPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setActivePage(stepTargetMap[nextSetupStep.target_page] || 'gateways')}
-                className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-2 text-xs font-semibold text-white bg-[#C2410C] hover:bg-[#9A3412] rounded-lg transition-colors text-left leading-snug focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-2 text-xs font-semibold text-white bg-[#0D597C] hover:bg-[#09415B] rounded-lg transition-colors text-left leading-snug focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
               >
                 <span>Start Step {nextSetupStep.step}: {nextSetupStep.title.replace(/^\d+\.\s*/, '')}</span>
                 <ArrowUpRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -439,7 +439,7 @@ export const OverviewPage: React.FC = () => {
               aria-expanded={setupExpanded}
               aria-controls="warehouse-setup-steps"
               onClick={() => setSetupExpandedOverride(!setupExpanded)}
-              className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-2 text-xs font-medium text-slate-800 bg-[#FFF7ED] hover:text-slate-950 hover:bg-[#FFEDD5] rounded-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+              className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-2 text-xs font-medium text-slate-800 bg-[#EBF6FB] hover:text-slate-950 hover:bg-[#DCF0F9] rounded-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
             >
               <span>{setupExpanded ? 'Hide steps' : 'Show steps'}</span>
               {setupExpanded ? <ChevronUp className="w-3.5 h-3.5 shrink-0" /> : <ChevronDown className="w-3.5 h-3.5 shrink-0" />}
@@ -448,7 +448,7 @@ export const OverviewPage: React.FC = () => {
         </div>
 
         {isFreshInstallation && (
-          <div className="px-4 py-2 bg-[#FFF7ED] border-t border-[#FED7AA] text-xs text-slate-800">
+          <div className="px-4 py-2 bg-[#EBF6FB] border-t border-[#B6DFEF] text-xs text-slate-800">
             Telemetry-dependent KPIs, dwell charts, and compliance conclusions are withheld until your first BLE observations are captured.
           </div>
         )}
@@ -463,8 +463,8 @@ export const OverviewPage: React.FC = () => {
                   key={st.key}
                   type="button"
                   onClick={() => setActivePage(page)}
-                  className={`w-full text-left px-4 py-3 min-h-[44px] transition-colors flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 sm:gap-3 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#C2410C] ${
-                    isFirstIncomplete ? 'bg-[#FFF7ED] border-l-4 border-l-[#C2410C]' : 'hover:bg-[#FFF7ED]'
+                  className={`w-full text-left px-4 py-3 min-h-[44px] transition-colors flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 sm:gap-3 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#0D597C] ${
+                    isFirstIncomplete ? 'bg-[#EBF6FB] border-l-4 border-l-[#0D597C]' : 'hover:bg-[#EBF6FB]'
                   }`}
                 >
                   <div className="flex items-start gap-3 min-w-0">
@@ -472,7 +472,7 @@ export const OverviewPage: React.FC = () => {
                       <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" aria-hidden="true" />
                     ) : (
                       <Circle
-                        className={`w-4 h-4 shrink-0 mt-0.5 ${isFirstIncomplete ? 'text-[#C2410C]' : 'text-slate-600'}`}
+                        className={`w-4 h-4 shrink-0 mt-0.5 ${isFirstIncomplete ? 'text-[#0D597C]' : 'text-slate-600'}`}
                         aria-hidden="true"
                       />
                     )}
@@ -490,7 +490,7 @@ export const OverviewPage: React.FC = () => {
                   </div>
                   <div className="flex items-center gap-2 min-w-0 max-w-full sm:shrink-0 pl-7 sm:pl-0">
                     <span className="text-[11px] font-mono text-slate-600 break-words min-w-0">{st.detail}</span>
-                    <ArrowUpRight className="w-3.5 h-3.5 text-[#C2410C] shrink-0" aria-hidden="true" />
+                    <ArrowUpRight className="w-3.5 h-3.5 text-[#0D597C] shrink-0" aria-hidden="true" />
                   </div>
                 </button>
               );
@@ -516,7 +516,7 @@ export const OverviewPage: React.FC = () => {
           <button
             type="button"
             onClick={() => void reload()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 font-semibold text-amber-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 font-semibold text-amber-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0D597C]"
           >
             <RefreshCw className="w-3.5 h-3.5" /> Retry
           </button>
@@ -547,7 +547,7 @@ export const OverviewPage: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setActivePage('gateway-api')}
-                    className="inline-flex items-center gap-1 py-0.5 font-medium text-[#C2410C] hover:underline rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+                    className="inline-flex items-center gap-1 py-0.5 font-medium text-[#0D597C] hover:underline rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
                   >
                     <span>Gateway API: {bleLatestEp?.status || 'Configure'}</span>
                     <ArrowUpRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -562,9 +562,9 @@ export const OverviewPage: React.FC = () => {
               type="button"
               onClick={() => setOperatorViewOpen((v) => !v)}
               aria-pressed={operatorViewOpen}
-              className={`inline-flex items-center justify-center gap-1.5 min-h-[42px] px-3.5 py-2 text-xs font-semibold rounded-xl border transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C] ${
+              className={`inline-flex items-center justify-center gap-1.5 min-h-[42px] px-3.5 py-2 text-xs font-semibold rounded-xl border transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C] ${
                 operatorViewOpen
-                  ? 'bg-[#FFF1E6] border-[#FDBA74] text-[#9A3412]'
+                  ? 'bg-[#EBF6FB] border-[#7CC5E3] text-[#09415B]'
                   : 'bg-white border-[#E1E6EF] text-slate-800 hover:bg-[#F8F9FC]'
               }`}
             >
@@ -574,7 +574,7 @@ export const OverviewPage: React.FC = () => {
             <button
               type="button"
               onClick={() => setActivePage('live-tracking')}
-              className="inline-flex items-center justify-center gap-2 min-h-[42px] px-4 py-2.5 text-sm font-semibold text-white bg-[#C2410C] hover:bg-[#9A3412] rounded-xl transition-colors whitespace-nowrap shrink-0 shadow-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+              className="inline-flex items-center justify-center gap-2 min-h-[42px] px-4 py-2.5 text-sm font-semibold text-white bg-[#0D597C] hover:bg-[#09415B] rounded-xl transition-colors whitespace-nowrap shrink-0 shadow-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
             >
               <MapPin className="w-4 h-4 shrink-0" aria-hidden="true" />
               <span>Open live map</span>
@@ -597,7 +597,7 @@ export const OverviewPage: React.FC = () => {
       {(operatorViewOpen || isOperator) && (
         <section
           aria-labelledby="operator-task-queue-heading"
-          className="app-panel p-4 sm:p-5 space-y-4 border-l-4 border-l-[#EA580C]"
+          className="app-panel p-4 sm:p-5 space-y-4 border-l-4 border-l-[#0D597C]"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -612,7 +612,7 @@ export const OverviewPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setActivePage('notifications')}
-                className="text-xs font-semibold text-[#C2410C] hover:underline rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+                className="text-xs font-semibold text-[#0D597C] hover:underline rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
               >
                 All alerts →
               </button>
@@ -620,7 +620,7 @@ export const OverviewPage: React.FC = () => {
           </div>
 
           {!hasTelemetry && activeAlertsList.length === 0 ? (
-            <div className="rounded-xl bg-[#FFF7ED] border border-[#FED7AA] p-4 text-xs text-slate-800">
+            <div className="rounded-xl bg-[#EBF6FB] border border-[#B6DFEF] p-4 text-xs text-slate-800">
               No floor tasks pending yet — awaiting live BLE observations and gateway checks.
             </div>
           ) : (
@@ -653,7 +653,7 @@ export const OverviewPage: React.FC = () => {
                             type="button"
                             disabled={ackingAlertUid === al.alert_uid}
                             onClick={() => void handleQuickAcknowledge(al.alert_uid)}
-                            className="inline-flex items-center justify-center gap-1 min-h-[38px] px-3 py-1.5 text-xs font-semibold text-white bg-[#C2410C] hover:bg-[#9A3412] disabled:opacity-60 rounded-lg shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+                            className="inline-flex items-center justify-center gap-1 min-h-[38px] px-3 py-1.5 text-xs font-semibold text-white bg-[#0D597C] hover:bg-[#09415B] disabled:opacity-60 rounded-lg shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
                           >
                             <Check className="w-3.5 h-3.5" aria-hidden="true" />
                             <span>{ackingAlertUid === al.alert_uid ? 'Saving...' : 'Acknowledge'}</span>
@@ -691,7 +691,7 @@ export const OverviewPage: React.FC = () => {
                                 setSelectedAssetId(asset.asset_id);
                                 setActivePage('assets');
                               }}
-                              className="text-xs font-mono font-semibold text-[#C2410C] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C] rounded"
+                              className="text-xs font-mono font-semibold text-[#0D597C] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C] rounded"
                             >
                               {asset.asset_id}
                             </button>
@@ -715,7 +715,7 @@ export const OverviewPage: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => setActivePage('live-tracking')}
-                          className="inline-flex items-center gap-1 min-h-[36px] px-2.5 py-1.5 text-xs font-medium text-slate-800 bg-[#F4F6FA] hover:bg-[#ECEEF4] rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+                          className="inline-flex items-center gap-1 min-h-[36px] px-2.5 py-1.5 text-xs font-medium text-slate-800 bg-[#F4F6FA] hover:bg-[#ECEEF4] rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
                         >
                           Locate <ArrowUpRight className="w-3 h-3" aria-hidden="true" />
                         </button>
@@ -745,14 +745,14 @@ export const OverviewPage: React.FC = () => {
                 key={metric.label}
                 type="button"
                 onClick={() => setActivePage(metric.target)}
-                className="app-panel min-w-0 hover:border-orange-400 p-3 sm:p-4 text-left transition-colors flex flex-col justify-between gap-2 group focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+                className="app-panel min-w-0 hover:border-[#33A7D2] p-3 sm:p-4 text-left transition-colors flex flex-col justify-between gap-2 group focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
               >
                 <div className="flex items-center justify-between gap-2 w-full">
-                  <span className="text-xs font-semibold text-slate-800 group-hover:text-orange-900 sm:text-sm">
+                  <span className="text-xs font-semibold text-slate-800 group-hover:text-[#09415B] sm:text-sm">
                     {metric.label}
                   </span>
                   <span
-                    className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg bg-orange-50 text-orange-800 sm:size-8"
+                    className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg bg-[#EBF6FB] text-[#0D597C] sm:size-8"
                     aria-hidden="true"
                   >
                     <Icon className="size-3.5 sm:size-4" />
@@ -763,7 +763,7 @@ export const OverviewPage: React.FC = () => {
                 </div>
                 <div className="flex items-center justify-between gap-2 text-xs text-slate-600">
                   <span className="min-w-0 break-words leading-snug">{metric.detail}</span>
-                  <ArrowUpRight className="w-3.5 h-3.5 text-slate-600 group-hover:text-[#C2410C] shrink-0" aria-hidden="true" />
+                  <ArrowUpRight className="w-3.5 h-3.5 text-slate-600 group-hover:text-[#0D597C] shrink-0" aria-hidden="true" />
                 </div>
               </button>
             );
@@ -776,7 +776,7 @@ export const OverviewPage: React.FC = () => {
         <section aria-labelledby="manager-kpis-heading" className="app-panel p-4 sm:p-5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <TrendingUp className="w-4 h-4 text-[#C2410C]" aria-hidden="true" />
+              <TrendingUp className="w-4 h-4 text-[#0D597C]" aria-hidden="true" />
               <h2 id="manager-kpis-heading" className="font-display text-sm font-semibold text-slate-900">
                 Shift &amp; SLA Management KPIs
               </h2>
@@ -785,7 +785,7 @@ export const OverviewPage: React.FC = () => {
             <button
               type="button"
               onClick={() => setActivePage('forecast-performance')}
-              className="text-xs font-semibold text-[#C2410C] hover:underline rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+              className="text-xs font-semibold text-[#0D597C] hover:underline rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
             >
               Forecast Performance →
             </button>
@@ -864,7 +864,7 @@ export const OverviewPage: React.FC = () => {
                     aria-label="Zone chart metric"
                     value={chartTab}
                     onChange={(e) => setChartTab(e.target.value === 'dwell' ? 'dwell' : 'occupancy')}
-                    className="appearance-none text-xs font-semibold text-slate-700 bg-[#F4F6FA] hover:bg-[#ECEEF4] border border-[#E1E6EF] rounded-lg pl-2.5 pr-7 py-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+                    className="appearance-none text-xs font-semibold text-slate-700 bg-[#F4F6FA] hover:bg-[#ECEEF4] border border-[#E1E6EF] rounded-lg pl-2.5 pr-7 py-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0D597C]"
                   >
                     <option value="occupancy">Occupancy</option>
                     <option value="dwell">Dwell vs target</option>
@@ -876,7 +876,7 @@ export const OverviewPage: React.FC = () => {
                     aria-label="Filter by zone"
                     value={zoneScope}
                     onChange={(e) => setZoneScope(e.target.value as 'All' | 'Receiving' | 'Storage' | 'Dispatch')}
-                    className="appearance-none text-xs font-semibold text-slate-700 bg-white hover:bg-[#F8F9FC] border border-[#E1E6EF] rounded-lg pl-2.5 pr-7 py-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+                    className="appearance-none text-xs font-semibold text-slate-700 bg-white hover:bg-[#F8F9FC] border border-[#E1E6EF] rounded-lg pl-2.5 pr-7 py-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0D597C]"
                   >
                     <option value="All">All zones</option>
                     <option value="Receiving">Receiving</option>
@@ -892,9 +892,9 @@ export const OverviewPage: React.FC = () => {
           <AnalyticsProvenanceBar meta={data.analyticsMeta?.dwell} label="Dwell & occupancy source" />
 
           {!hasZoneCoverage ? (
-            <div className="py-5 px-4 rounded-xl bg-[#FFF7ED] border border-[#E1E6EF] space-y-3">
+            <div className="py-5 px-4 rounded-xl bg-[#EBF6FB] border border-[#E1E6EF] space-y-3">
               <div className="flex items-start gap-3">
-                <Radio className="w-5 h-5 text-[#EA580C] shrink-0 mt-0.5" aria-hidden="true" />
+                <Radio className="w-5 h-5 text-[#0D597C] shrink-0 mt-0.5" aria-hidden="true" />
                 <div className="space-y-1 min-w-0">
                   <h3 className="text-sm font-semibold text-slate-900">
                     Zone tracking and workflow coverage unavailable
@@ -915,21 +915,21 @@ export const OverviewPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setActivePage('gateways')}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#C2410C] hover:bg-[#9A3412] rounded-lg transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C] dark:focus-visible:outline-[#FB923C]"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#0D597C] hover:bg-[#09415B] rounded-lg transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C] dark:focus-visible:outline-[#4DC0EB]"
                 >
                   Map gateways to zones
                 </button>
                 <button
                   type="button"
                   onClick={() => setActivePage('assets')}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-[#FED7AA] hover:bg-[#FFF1E6] rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-[#B6DFEF] hover:bg-[#EBF6FB] rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0D597C]"
                 >
                   Assign assets &amp; beacons
                 </button>
                 <button
                   type="button"
                   onClick={() => setActivePage('zones')}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#C2410C] hover:underline rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C] dark:focus-visible:outline-[#FB923C]"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#0D597C] hover:underline rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C] dark:focus-visible:outline-[#4DC0EB]"
                 >
                   Manage zones
                 </button>
@@ -943,7 +943,7 @@ export const OverviewPage: React.FC = () => {
                   data={scopedZoneDist.map((z) => ({
                     label: z.name,
                     value: z.count,
-                    color: z.name === 'Dispatch' ? '#28796e' : z.name === 'Storage' ? '#ea580c' : '#47668a',
+                    color: z.name === 'Dispatch' ? '#28796e' : z.name === 'Storage' ? '#0D597C' : '#47668a',
                   }))}
                   primaryLabel="Assets"
                 />
@@ -954,7 +954,7 @@ export const OverviewPage: React.FC = () => {
                     label: d.zone,
                     value: d.avgDwellSec,
                     secondaryValue: d.expectedDwellSec,
-                    color: d.avgDwellSec > d.expectedDwellSec ? '#d97706' : '#EA580C',
+                    color: d.avgDwellSec > d.expectedDwellSec ? '#d97706' : '#0D597C',
                   }))}
                   unit="s"
                   primaryLabel="Avg Dwell"
@@ -1005,7 +1005,7 @@ export const OverviewPage: React.FC = () => {
                     aria-label="Movement view"
                     value={movementTab}
                     onChange={(e) => setMovementTab(e.target.value === 'trend' ? 'trend' : 'table')}
-                    className="appearance-none text-xs font-semibold text-slate-800 bg-[#F4F6FA] hover:bg-[#ECEEF4] border border-[#E1E6EF] rounded-lg pl-2.5 pr-7 py-1.5 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+                    className="appearance-none text-xs font-semibold text-slate-800 bg-[#F4F6FA] hover:bg-[#ECEEF4] border border-[#E1E6EF] rounded-lg pl-2.5 pr-7 py-1.5 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
                   >
                     <option value="table">Movements</option>
                     <option value="trend">Confidence trend</option>
@@ -1016,7 +1016,7 @@ export const OverviewPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setActivePage('events')}
-                className="text-xs font-medium text-[#C2410C] hover:underline whitespace-nowrap rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+                className="text-xs font-medium text-[#0D597C] hover:underline whitespace-nowrap rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
               >
                 All history →
               </button>
@@ -1029,7 +1029,7 @@ export const OverviewPage: React.FC = () => {
           />
 
           {!hasMovements ? (
-            <div className="py-6 px-4 rounded-xl bg-[#FFF7ED] border border-[#E1E6EF] flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="py-6 px-4 rounded-xl bg-[#EBF6FB] border border-[#E1E6EF] flex flex-wrap items-center justify-between gap-3 text-xs">
               <span className="text-slate-700">
                 {hasTelemetry && !hasTrackedAssets
                   ? 'No workflow movement events recorded — raw BLE packets cannot be attributed to routes until beacons are bound to assets.'
@@ -1040,7 +1040,7 @@ export const OverviewPage: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setActivePage('beacons')}
-                    className="font-semibold text-[#C2410C] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C] rounded"
+                    className="font-semibold text-[#0D597C] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C] rounded"
                   >
                     Assign beacons →
                   </button>
@@ -1048,7 +1048,7 @@ export const OverviewPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setActivePage('workflows')}
-                  className="font-medium text-slate-800 hover:text-[#C2410C] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C] rounded"
+                  className="font-medium text-slate-800 hover:text-[#0D597C] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C] rounded"
                 >
                   View workflows
                 </button>
@@ -1078,13 +1078,13 @@ export const OverviewPage: React.FC = () => {
                     <th scope="col" className="py-2 pl-3 text-right">Confidence</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#F3E8DD]">
+                <tbody className="divide-y divide-[#DCEAF2]">
                   {data.recentActivity.slice(0, 6).map((ev) => (
-                    <tr key={ev.event_uid} className="hover:bg-[#FFF7ED]">
+                    <tr key={ev.event_uid} className="hover:bg-[#EBF6FB]">
                       <td className="py-2.5 pr-3 font-mono tabular-nums text-slate-600 whitespace-nowrap">
                         {formatLocalTime(ev.ts_utc)}
                       </td>
-                      <td className="py-2.5 px-3 font-mono font-semibold text-[#C2410C] whitespace-nowrap">
+                      <td className="py-2.5 px-3 font-mono font-semibold text-[#0D597C] whitespace-nowrap">
                         {ev.asset_id ? (
                           <button
                             type="button"
@@ -1092,7 +1092,7 @@ export const OverviewPage: React.FC = () => {
                               setSelectedAssetId(ev.asset_id);
                               setActivePage('assets');
                             }}
-                            className="hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C] rounded"
+                            className="hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C] rounded"
                           >
                             {ev.asset_id}
                           </button>
@@ -1131,9 +1131,9 @@ export const OverviewPage: React.FC = () => {
               aria-expanded={showDiagnostics}
               aria-controls="secondary-diagnostics-panel"
               onClick={() => setShowDiagnostics((v) => !v)}
-              className="inline-flex items-center gap-1.5 font-semibold text-slate-900 hover:text-[#C2410C] rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+              className="inline-flex items-center gap-1.5 font-semibold text-slate-900 hover:text-[#0D597C] rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
             >
-              <Activity className="w-4 h-4 text-[#C2410C]" aria-hidden="true" />
+              <Activity className="w-4 h-4 text-[#0D597C]" aria-hidden="true" />
               <span>Model diagnostics &amp; raw packets</span>
               {showDiagnostics ? <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" /> : <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />}
             </button>
@@ -1156,7 +1156,7 @@ export const OverviewPage: React.FC = () => {
                 const target = e.target.value as NavPageId;
                 if (target) setActivePage(target);
               }}
-              className="appearance-none text-xs font-medium text-slate-800 bg-[#F4F6FA] hover:bg-[#ECEEF4] border border-[#E1E6EF] rounded-lg pl-3 pr-7 py-1.5 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+              className="appearance-none text-xs font-medium text-slate-800 bg-[#F4F6FA] hover:bg-[#ECEEF4] border border-[#E1E6EF] rounded-lg pl-3 pr-7 py-1.5 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
             >
               <option value="">Quick jump...</option>
               <option value="anomalies">Workflow Analytics</option>
@@ -1172,7 +1172,7 @@ export const OverviewPage: React.FC = () => {
         {showDiagnostics && (
           <div
             id="secondary-diagnostics-panel"
-            className="border-t border-[#E1E6EF] p-4 grid grid-cols-1 lg:grid-cols-3 gap-5 bg-[#FFF7ED]"
+            className="border-t border-[#E1E6EF] p-4 grid grid-cols-1 lg:grid-cols-3 gap-5 bg-[#EBF6FB]"
           >
             {/* Route History Summary */}
             <div className="space-y-2">
@@ -1181,7 +1181,7 @@ export const OverviewPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setActivePage('forecast-performance')}
-                  className="text-xs font-semibold text-[#C2410C] hover:underline rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+                  className="text-xs font-semibold text-[#0D597C] hover:underline rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
                 >
                   Forecast Performance →
                 </button>
@@ -1223,7 +1223,7 @@ export const OverviewPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setActivePage('explorer')}
-                  className="text-xs font-semibold text-[#C2410C] hover:underline rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+                  className="text-xs font-semibold text-[#0D597C] hover:underline rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
                 >
                   Inspect all packets →
                 </button>
@@ -1241,10 +1241,10 @@ export const OverviewPage: React.FC = () => {
                         <th scope="col" className="py-2 px-3 text-right">Received</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-[#F3E8DD] font-mono tabular-nums">
+                    <tbody className="divide-y divide-[#DCEAF2] font-mono tabular-nums">
                       {data.recentObservations.slice(0, 6).map((obs) => (
                         <tr key={obs.id}>
-                          <td className="py-1.5 px-3 font-semibold text-[#C2410C] whitespace-nowrap">
+                          <td className="py-1.5 px-3 font-semibold text-[#0D597C] whitespace-nowrap">
                             {obs.beacon_id}
                           </td>
                           <td className="py-1.5 px-3 text-slate-700 whitespace-nowrap">{obs.gateway_id}</td>

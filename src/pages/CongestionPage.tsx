@@ -72,7 +72,7 @@ export const CongestionPage: React.FC = () => {
           <button
             type="button"
             onClick={() => openSettingsTab('ai')}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#C2410C] bg-[#FFF1E6] hover:bg-[#FFEDD5] border border-[#FED7AA] rounded-xl transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#0D597C] bg-[#EBF6FB] hover:bg-[#DCF0F9] border border-[#B6DFEF] rounded-xl transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0D597C]"
           >
             <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Configure Forecaster</span>
@@ -99,7 +99,7 @@ export const CongestionPage: React.FC = () => {
             <button
               type="button"
               onClick={() => openSettingsTab('ai')}
-              className="px-3 py-1.5 font-semibold bg-[#EA580C] hover:bg-[#C2410C] text-white rounded-lg shrink-0"
+              className="px-3 py-1.5 font-semibold bg-[#0D597C] hover:bg-[#0D597C] text-white rounded-lg shrink-0"
             >
               Enable in Settings
             </button>
@@ -107,8 +107,8 @@ export const CongestionPage: React.FC = () => {
         </div>
       )}
 
-      <div className="bg-white border border-[#FED7AA] rounded-xl p-3.5 flex items-start gap-2.5 text-xs text-slate-700">
-        <Info className="w-4 h-4 text-[#EA580C] shrink-0 mt-0.5" aria-hidden="true" />
+      <div className="bg-white border border-[#B6DFEF] rounded-xl p-3.5 flex items-start gap-2.5 text-xs text-slate-700">
+        <Info className="w-4 h-4 text-[#0D597C] shrink-0 mt-0.5" aria-hidden="true" />
         <span>
           <strong className="text-slate-900">
             {config?.modelStatus === 'Active' ? 'Validated Forecast:' : 'Experimental Forecast Notice:'}
@@ -145,7 +145,7 @@ export const CongestionPage: React.FC = () => {
                   <StatusLabel label={c.congestion_risk} />
                 </div>
 
-                <div className="grid grid-cols-2 gap-3 text-xs bg-[#FFF7ED] p-3 rounded-xl border border-[#FED7AA]/50">
+                <div className="grid grid-cols-2 gap-3 text-xs bg-[#EBF6FB] p-3 rounded-xl border border-[#B6DFEF]/50">
                   <div>
                     <div className="text-slate-500">Occupancy</div>
                     <div className="text-lg font-mono tabular-nums font-bold text-slate-900">
@@ -173,7 +173,7 @@ export const CongestionPage: React.FC = () => {
                     <span className="text-slate-500">
                       5m / 10m Forecast ({c.is_simulated_forecast ? 'Simulated' : config?.modelStatus || 'Experimental'}):
                     </span>
-                    <span className="font-mono tabular-nums font-semibold text-[#C2410C]">
+                    <span className="font-mono tabular-nums font-semibold text-[#0D597C]">
                       {c.forecast_5m_count} → {c.forecast_10m_count} assets
                     </span>
                   </div>
@@ -200,7 +200,7 @@ export const CongestionPage: React.FC = () => {
                 label: c.zone_name || c.zone_code || 'Zone',
                 value: c.occupancy_count,
                 secondaryValue: c.forecast_10m_count,
-                color: c.congestion_risk === 'Critical' || c.congestion_risk === 'High' ? '#dc2626' : '#ea580c',
+                color: c.congestion_risk === 'Critical' || c.congestion_risk === 'High' ? '#dc2626' : '#0D597C',
               }))}
               primaryLabel="Current"
               secondaryLabel="10m Forecast"
@@ -233,8 +233,8 @@ export const CongestionPage: React.FC = () => {
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {utilization.map((u) => (
-                      <tr key={u.asset_id} className="hover:bg-[#FFF7ED]">
-                        <td className="py-2.5 px-4 font-mono font-semibold text-[#C2410C]">{u.asset_id}</td>
+                      <tr key={u.asset_id} className="hover:bg-[#EBF6FB]">
+                        <td className="py-2.5 px-4 font-mono font-semibold text-[#0D597C]">{u.asset_id}</td>
                         <td className="py-2.5 px-3 text-slate-900">{u.name}</td>
                         <td className="py-2.5 px-3 text-slate-700">{u.current_zone}</td>
                         <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-800">{u.transitions}</td>

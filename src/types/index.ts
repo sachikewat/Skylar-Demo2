@@ -745,6 +745,7 @@ export interface SystemStatusSummary {
     last_heartbeat_utc: string | null;
     last_data_utc: string | null;
     age_sec: number | null;
+    offline_threshold_sec: number;
     connection_error: string | null;
   }>;
 }

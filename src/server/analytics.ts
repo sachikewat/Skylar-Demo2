@@ -8,6 +8,18 @@ import {
   recordMarkovTransition,
   scoreMarkovTransition,
 } from './markov.ts';
+import {
+  BATTERY_CRITICAL_PERCENT,
+  BATTERY_LOW_PERCENT,
+  GATEWAY_OFFLINE_DEFAULT_SEC,
+  GATEWAY_RSSI_MARGIN_DB,
+  WORKFLOW_ANOMALY_DEFAULT_SCORE,
+  ZONE_SIGNAL_WINDOW_SEC,
+  ZONE_TRANSITION_CONFIDENCE,
+  classifyBleSignal,
+  getBeaconBatteryBand,
+  type BatteryThresholds,
+} from '../lib/telemetryThresholds.ts';
 import type { DataMode } from '../types/index.ts';
 
 export type ConfidenceCategory = 'High' | 'Medium' | 'Needs Check';
@@ -77,6 +89,10 @@ export function normalizeSeverity(severity: string): 'Low' | 'Medium' | 'High' {
   return 'Low';
 }
 
+export function normalizeAlertSeverity(severity: string) {
+  return severity.trim().toLowerCase() === 'critical' ? 'Critical' : normalizeSeverity(severity);
+}
+
 export function classifyConfidence(params: {
   confidence: number;
   signalCount: number;
@@ -98,7 +114,7 @@ export function classifyConfidence(params: {
       abstentionReason: params.uncertaintyReason || 'Multi-zone shared gateway coverage cannot disambiguate zone',
     };
   }
-  if (params.rssiMarginDb !== null && params.rssiMarginDb < 3.5) {
+  if (params.rssiMarginDb !== null && params.rssiMarginDb < GATEWAY_RSSI_MARGIN_DB) {
     return {
       category: 'Needs Check',
       abstentionReason: params.uncertaintyReason || `Ambiguous RSSI separation (${params.rssiMarginDb.toFixed(1)} dB margin)`,
@@ -133,6 +149,19 @@ export function getSetting<T>(key: string, fallback: T): T {
   }
 }
 
+export function getBatteryThresholds(): BatteryThresholds {
+  const critical = Number(getSetting('alerts.criticalBatteryPercent', BATTERY_CRITICAL_PERCENT));
+  const low = Number(getSetting('alerts.lowBatteryPercent', BATTERY_LOW_PERCENT));
+  const safeCritical = Number.isFinite(critical) && critical >= 1 && critical <= 50 ? critical : BATTERY_CRITICAL_PERCENT;
+
+  return {
+    critical: safeCritical,
+    low: Number.isFinite(low) && low >= 5 && low <= 80 && low > safeCritical
+      ? low
+      : Math.max(BATTERY_LOW_PERCENT, safeCritical + 1),
+  };
+}
+
 export function createAlertWithCooldown(params: {
   alertType: string;
   severity: 'Low' | 'Medium' | 'High' | 'Critical';
@@ -162,7 +191,7 @@ export function createAlertWithCooldown(params: {
     }
   }
 
-  const normalizedSeverity = normalizeSeverity(params.severity);
+  const normalizedSeverity = normalizeAlertSeverity(params.severity);
   const uid = `ALT-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
   const now = new Date().toISOString();
   const res = db
@@ -453,7 +482,7 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
   }
 
   // Determine whether this observation represents fresh live gateway communication
-  const globalOfflineSec = getSetting<number>('data.gatewayOfflineSec', 45);
+  const globalOfflineSec = getSetting<number>('data.gatewayOfflineSec', GATEWAY_OFFLINE_DEFAULT_SEC);
   const newestObsMs = Math.max(parsedTs.getTime(), new Date(receivedAtUtc).getTime());
   const obsAgeSec = Math.max(0, (Date.now() - newestObsMs) / 1000);
   const isFreshLivePacket = !input.is_historical_backfill || obsAgeSec <= Math.max(60, globalOfflineSec * 2);
@@ -564,26 +593,29 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
   }
 
   // 3. Ensure beacon exists & update health
-  let beacon = db
-    .prepare('SELECT * FROM beacons WHERE beacon_id = ? AND data_mode = ?')
-    .get(input.beacon_id, dataMode) as { id: number; status: string; battery_level: number | null } | undefined;
+  const beacon = db
+    .prepare('SELECT status, battery_level FROM beacons WHERE beacon_id = ? AND data_mode = ?')
+    .get(input.beacon_id, dataMode) as { status: string; battery_level: number | null } | undefined;
 
-  const signalStatus =
-    input.rssi_dbm >= -65 ? 'Strong' : input.rssi_dbm >= -78 ? 'Moderate' : 'Weak';
+  const batteryThresholds = getBatteryThresholds();
+  const signalStatus = classifyBleSignal(input.rssi_dbm);
+  const batteryBand = getBeaconBatteryBand(input.battery, batteryThresholds);
+  const needsBattery = batteryBand === 'Low' || batteryBand === 'Critical';
   const imuAvailable =
     input.accel_x !== undefined && input.accel_x !== null ? 1 : 0;
 
   if (!beacon) {
-    const res = db
+    db
       .prepare(
         `INSERT INTO beacons (beacon_id, device_model, battery_level, imu_available, status, last_seen_utc, signal_status, last_rssi, last_accel_x, last_accel_y, last_accel_z, last_temp_c, data_mode, created_at)
-         VALUES (?, ?, ?, ?, 'Active', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         input.beacon_id,
         dataMode === 'DEMO' ? 'Demo BLE-IMU Tag v2' : 'Live BLE Beacon',
         input.battery ?? null,
         imuAvailable,
+        needsBattery ? 'Low Battery' : 'Active',
         tsUtc,
         signalStatus,
         input.rssi_dbm,
@@ -594,13 +626,12 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
         dataMode,
         receivedAtUtc
       );
-    beacon = { id: Number(res.lastInsertRowid), status: 'Active', battery_level: input.battery ?? null };
   } else {
     const nextBattery = input.battery !== undefined && input.battery !== null ? input.battery : beacon.battery_level;
     const nextStatus =
       beacon.status === 'Maintenance' || beacon.status === 'Retired'
         ? beacon.status
-        : nextBattery !== null && nextBattery < 20
+        : nextBattery !== null && nextBattery < batteryThresholds.low
         ? 'Low Battery'
         : 'Active';
 
@@ -624,16 +655,17 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
     );
   }
 
-  // Low battery alert check
-  if (input.battery !== undefined && input.battery !== null && input.battery < 20) {
+  if (needsBattery && !input.is_test_packet && !isOutOfOrder && !input.is_historical_backfill) {
+    const critical = batteryBand === 'Critical';
+    const threshold = critical ? batteryThresholds.critical : batteryThresholds.low;
     createAlertWithCooldown({
-      alertType: 'Beacon Low Battery',
-      severity: input.battery < 10 ? 'High' : 'Medium',
-      title: `Low battery on ${input.beacon_id}`,
-      message: `Beacon ${input.beacon_id} reported ${input.battery}% battery remaining. Schedule maintenance replacement.`,
-      triggerCondition: `Battery ${input.battery}% < 20% threshold`,
+      alertType: critical ? 'Beacon Critical Battery' : 'Beacon Low Battery',
+      severity: critical ? 'Critical' : 'Medium',
+      title: `${critical ? 'Critical' : 'Low'} battery on ${input.beacon_id}`,
+      message: `Beacon ${input.beacon_id} reported ${input.battery}% battery remaining. ${critical ? 'Replace the battery immediately.' : 'Schedule a battery replacement.'}`,
+      triggerCondition: `Battery ${input.battery}% < ${threshold}% threshold`,
       beaconId: input.beacon_id,
-      cooldownKey: `low_battery:${input.beacon_id}`,
+      cooldownKey: `${critical ? 'critical_battery' : 'low_battery'}:${input.beacon_id}`,
       dataMode,
     });
   }
@@ -679,7 +711,7 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
   }
 
   // 5. Infer Zone Probabilities from recent 15s window of Online gateways (supports multi-zone shared gateways)
-  const windowCutoff = new Date(parsedTs.getTime() - 15_000).toISOString();
+  const windowCutoff = new Date(parsedTs.getTime() - ZONE_SIGNAL_WINDOW_SEC * 1000).toISOString();
   const recentRows = db
     .prepare(
       `SELECT r.gateway_id, AVG(r.rssi_dbm) as avg_rssi, MAX(r.ts_utc) as latest_ts, g.assigned_zone_id, g.status as gw_status
@@ -768,7 +800,7 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
       const n = activeSignals[0].zones.length;
       confidence = Math.min(confidence, Number((1 / n).toFixed(3)));
       uncertaintyReason = `Shared gateway (${activeSignals[0].gateway_id}) is mapped across ${n} zones (${activeSignals[0].zones.map((z) => z.zone_name).join(', ')}) — cannot isolate one sub-zone without per-zone gateways`;
-    } else if (rssiMarginDb !== null && rssiMarginDb < 3.5) {
+    } else if (rssiMarginDb !== null && rssiMarginDb < GATEWAY_RSSI_MARGIN_DB) {
       confidence = Math.min(confidence, 0.54);
       const z0 = sorted[0].zones.map((z) => z.zone_name).join('/');
       const z1 = sorted[1].zones.map((z) => z.zone_name).join('/');
@@ -783,7 +815,7 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
     uncertaintyReason =
       unmappedRecentCount > 0
         ? 'Insufficient gateway-to-zone mapping: reporting gateway is not assigned to a zone.'
-        : 'No active online gateway assigned to a zone has reported within 15s';
+        : `No active online gateway assigned to a zone has reported within ${ZONE_SIGNAL_WINDOW_SEC}s`;
   }
 
   // Movement status from IMU magnitude if available
@@ -817,7 +849,7 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
   const isZoneChanged =
     estimatedZoneId !== null &&
     estimatedZoneId !== asset.current_zone_id &&
-    confidence >= 0.52 &&
+    confidence >= ZONE_TRANSITION_CONFIDENCE &&
     !isOutOfOrder;
 
   let zoneEnteredAt = asset.zone_entered_at_utc || tsUtc;
@@ -928,7 +960,7 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
 
   // 7. AI Function 1 (P0): Route & Sequence Anomaly Detection (Markov + Deterministic Rules)
   const aiEnabled = getSetting<boolean>('ai.anomalyDetectionEnabled', true);
-  const anomalyThreshold = getSetting<number>('ai.anomalyThreshold', 60);
+  const anomalyThreshold = getSetting<number>('ai.anomalyThreshold', WORKFLOW_ANOMALY_DEFAULT_SCORE);
   let assetAnomalyScore = Math.max(4, Math.round(asset.anomaly_score * 0.92));
   let assetAnomalyStatus: 'Normal' | 'Warning' | 'Anomaly' | 'Critical' = 'Normal';
 
@@ -945,10 +977,10 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
       `SELECT z.name as zone_name FROM movement_history m
        LEFT JOIN zones z ON z.id = m.to_zone_id
        WHERE m.asset_id = ? AND m.data_mode = ?
-       ORDER BY m.transition_ts_utc ASC LIMIT 12`
+       ORDER BY m.transition_ts_utc DESC, m.id DESC LIMIT 12`
     )
     .all(asset.asset_id, dataMode) as Array<{ zone_name: string | null }>;
-  const actualRoute = recentMoves.map((m) => m.zone_name || 'Unknown');
+  const actualRoute = recentMoves.reverse().map((m) => m.zone_name || 'Unknown');
 
   const assetObsCount = (
     db

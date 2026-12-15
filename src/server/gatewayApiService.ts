@@ -14,6 +14,7 @@ import {
 import { encryptCredential, decryptCredential } from './crypto.ts';
 import {
   processObservationSync,
+  getBatteryThresholds,
   touchLiveGatewayHeartbeat,
   updateCongestionSnapshot,
   logGatewayEvent,
@@ -21,6 +22,7 @@ import {
 } from './analytics.ts';
 import { normalizeHardwareId, parseGaoTimestamp } from './gaoAdapter.ts';
 import { realtimeHub } from './realtime.ts';
+import { classifyBleSignal } from '../lib/telemetryThresholds.ts';
 import type { DataMode } from '../types/index.ts';
 
 export type GatewayApiEndpointKey = 'ble_latest' | 'ble_history' | 'uhf_latest' | 'uhf_history';
@@ -209,7 +211,7 @@ function parseBleFrame(
     const explicitBat = optNum(item.battery ?? item.battery_level);
     const batteryPct =
       explicitBat !== undefined
-        ? Math.max(0, Math.min(100, Math.round(explicitBat)))
+        ? Math.max(0, Math.min(100, explicitBat))
         : vbattMv !== undefined
         ? computeMvPercent(vbattMv)
         : undefined;
@@ -850,9 +852,9 @@ class GatewayApiService {
         ).run(...duplicates.flatMap((obs) => [
           obs.tag_id,
           obs.battery_pct ?? null,
-          obs.battery_pct !== undefined && obs.battery_pct < 20 ? 'Low Battery' : 'Active',
+          obs.battery_pct !== undefined && obs.battery_pct < getBatteryThresholds().low ? 'Low Battery' : 'Active',
           obs.timestamp,
-          obs.rssi_dbm >= -65 ? 'Strong' : obs.rssi_dbm >= -78 ? 'Moderate' : 'Weak',
+          classifyBleSignal(obs.rssi_dbm),
           obs.rssi_dbm,
           obs.temp_c ?? null,
           obs.received_at_utc || new Date().toISOString(),

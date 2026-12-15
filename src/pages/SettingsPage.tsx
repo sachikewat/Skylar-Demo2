@@ -225,7 +225,7 @@ export const SettingsPage: React.FC = () => {
             type="button"
             disabled={saving}
             onClick={() => handleSaveSettings()}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#C2410C] hover:bg-[#9A3412] disabled:opacity-60 rounded-xl shadow-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#0D597C] hover:bg-[#09415B] disabled:opacity-60 rounded-xl shadow-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
           >
             <Save className="w-3.5 h-3.5" aria-hidden="true" /> {saving ? 'Saving...' : 'Save Settings'}
           </button>
@@ -264,7 +264,7 @@ export const SettingsPage: React.FC = () => {
             onClick={() => setSettingsTab(id)}
             className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors ${
               settingsTab === id
-                ? 'bg-[#FFF1E6] text-[#C2410C] ring-1 ring-inset ring-[#FED7AA]'
+                ? 'bg-[#EBF6FB] text-[#0D597C] ring-1 ring-inset ring-[#B6DFEF]'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-[#F4F6FA]'
             }`}
           >
@@ -278,23 +278,23 @@ export const SettingsPage: React.FC = () => {
           <fieldset disabled={!canManageSettings} className="bg-white border border-[#E1E6EF] rounded-2xl p-6 shadow-xs grid grid-cols-1 md:grid-cols-2 gap-4 disabled:opacity-75">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Application Name</label>
-              <input value={String(settings['general.appName'] || '')} onChange={(e) => updateField('general.appName', e.target.value)} className="w-full text-sm bg-white border border-slate-200 text-slate-900 rounded-lg px-3 py-2 focus:outline-none focus:border-[#EA580C]" />
+              <input value={String(settings['general.appName'] || '')} onChange={(e) => updateField('general.appName', e.target.value)} className="w-full text-sm bg-white border border-slate-200 text-slate-900 rounded-lg px-3 py-2 focus:outline-none focus:border-[#0D597C]" />
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Warehouse / Facility Name</label>
-              <input value={String(settings['warehouse.name'] || '')} onChange={(e) => updateField('warehouse.name', e.target.value)} className="w-full text-sm bg-white border border-slate-200 text-slate-900 rounded-lg px-3 py-2 focus:outline-none focus:border-[#EA580C]" />
+              <input value={String(settings['warehouse.name'] || '')} onChange={(e) => updateField('warehouse.name', e.target.value)} className="w-full text-sm bg-white border border-slate-200 text-slate-900 rounded-lg px-3 py-2 focus:outline-none focus:border-[#0D597C]" />
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Floor Zone Dimensions / Location</label>
-              <input value={String(settings['warehouse.location'] || '')} onChange={(e) => updateField('warehouse.location', e.target.value)} className="w-full text-sm bg-white border border-slate-200 text-slate-900 rounded-lg px-3 py-2 focus:outline-none focus:border-[#EA580C]" />
+              <input value={String(settings['warehouse.location'] || '')} onChange={(e) => updateField('warehouse.location', e.target.value)} className="w-full text-sm bg-white border border-slate-200 text-slate-900 rounded-lg px-3 py-2 focus:outline-none focus:border-[#0D597C]" />
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Internal Storage Timezone</label>
-              <input value={String(settings['general.timeZone'] || 'UTC')} onChange={(e) => updateField('general.timeZone', e.target.value)} className="w-full text-sm font-mono bg-white border border-slate-200 text-slate-900 rounded-lg px-3 py-2 focus:outline-none focus:border-[#EA580C]" />
+              <input value={String(settings['general.timeZone'] || 'UTC')} onChange={(e) => updateField('general.timeZone', e.target.value)} className="w-full text-sm font-mono bg-white border border-slate-200 text-slate-900 rounded-lg px-3 py-2 focus:outline-none focus:border-[#0D597C]" />
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Measurement Units</label>
-              <select value={String(settings['general.units'] || 'metric')} onChange={(e) => updateField('general.units', e.target.value)} className="w-full text-sm border border-slate-200 rounded-lg px-3 py-2 bg-white text-slate-900 focus:outline-none focus:border-[#EA580C]">
+              <select value={String(settings['general.units'] || 'metric')} onChange={(e) => updateField('general.units', e.target.value)} className="w-full text-sm border border-slate-200 rounded-lg px-3 py-2 bg-white text-slate-900 focus:outline-none focus:border-[#0D597C]">
                 <option value="metric">Metric (Celsius, m/s²)</option>
                 <option value="imperial">Imperial</option>
               </select>
@@ -305,7 +305,7 @@ export const SettingsPage: React.FC = () => {
             <div className="space-y-1">
               <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
                 {soundEnabled ? (
-                  <Volume2 className="w-4 h-4 text-[#C2410C]" />
+                  <Volume2 className="w-4 h-4 text-[#0D597C]" />
                 ) : (
                   <VolumeX className="w-4 h-4 text-amber-600" />
                 )}
@@ -321,9 +321,9 @@ export const SettingsPage: React.FC = () => {
                 role="switch"
                 aria-checked={soundEnabled}
                 onClick={toggleSound}
-                className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C] ${
+                className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C] ${
                   soundEnabled
-                    ? 'bg-[#FFF1E6] border-[#FED7AA] text-[#9A3412]'
+                    ? 'bg-[#EBF6FB] border-[#B6DFEF] text-[#09415B]'
                     : 'bg-slate-50 border-slate-300 text-slate-700 hover:bg-slate-100'
                 }`}
               >
@@ -340,7 +340,7 @@ export const SettingsPage: React.FC = () => {
                     onAction: () => setActivePage('notifications'),
                   })
                 }
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-white border border-slate-300 hover:bg-slate-50 rounded-lg text-slate-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-white border border-slate-300 hover:bg-slate-50 rounded-lg text-slate-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
               >
                 <Bell className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Test Alert</span>
@@ -352,9 +352,9 @@ export const SettingsPage: React.FC = () => {
             <div className="space-y-1">
               <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
                 {appearance === 'dark' ? (
-                  <Moon className="w-4 h-4 text-[#C2410C]" aria-hidden="true" />
+                  <Moon className="w-4 h-4 text-[#0D597C]" aria-hidden="true" />
                 ) : (
-                  <Sun className="w-4 h-4 text-[#C2410C]" aria-hidden="true" />
+                  <Sun className="w-4 h-4 text-[#0D597C]" aria-hidden="true" />
                 )}
                 <span>Display Appearance (Personal Browser Preference)</span>
               </div>
@@ -367,9 +367,9 @@ export const SettingsPage: React.FC = () => {
               role="switch"
               aria-checked={appearance === 'dark'}
               onClick={toggleAppearance}
-              className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C] ${
+              className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C] ${
                 appearance === 'dark'
-                  ? 'bg-[#FFF1E6] border-[#FED7AA] text-[#9A3412]'
+                  ? 'bg-[#EBF6FB] border-[#B6DFEF] text-[#09415B]'
                   : 'bg-slate-50 border-slate-300 text-slate-700 hover:bg-slate-100'
               }`}
             >
@@ -389,23 +389,33 @@ export const SettingsPage: React.FC = () => {
           <fieldset disabled={!canManageSettings} className="bg-white border border-[#E1E6EF] rounded-2xl p-6 shadow-xs grid grid-cols-1 md:grid-cols-2 gap-4 disabled:opacity-75">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Telemetry Retention (Days)</label>
-              <input type="number" value={Number(settings['data.retentionDays'] ?? 90)} onChange={(e) => updateField('data.retentionDays', Number(e.target.value))} className="w-full text-sm font-mono bg-white border border-slate-200 text-slate-900 rounded-lg px-3 py-2 focus:outline-none focus:border-[#EA580C]" />
+              <input type="number" value={Number(settings['data.retentionDays'] ?? 90)} onChange={(e) => updateField('data.retentionDays', Number(e.target.value))} className="w-full text-sm font-mono bg-white border border-slate-200 text-slate-900 rounded-lg px-3 py-2 focus:outline-none focus:border-[#0D597C]" />
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Packet Deduplication Window (ms)</label>
-              <input type="number" value={Number(settings['data.dedupWindowMs'] ?? 500)} onChange={(e) => updateField('data.dedupWindowMs', Number(e.target.value))} className="w-full text-sm font-mono bg-white border border-slate-200 text-slate-900 rounded-lg px-3 py-2 focus:outline-none focus:border-[#EA580C]" />
+              <input type="number" value={Number(settings['data.dedupWindowMs'] ?? 500)} onChange={(e) => updateField('data.dedupWindowMs', Number(e.target.value))} className="w-full text-sm font-mono bg-white border border-slate-200 text-slate-900 rounded-lg px-3 py-2 focus:outline-none focus:border-[#0D597C]" />
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Stale Beacon Threshold (sec)</label>
-              <input type="number" value={Number(settings['data.staleThresholdSec'] ?? 30)} onChange={(e) => updateField('data.staleThresholdSec', Number(e.target.value))} className="w-full text-sm font-mono bg-white border border-slate-200 text-slate-900 rounded-lg px-3 py-2 focus:outline-none focus:border-[#EA580C]" />
+              <input type="number" value={Number(settings['data.staleThresholdSec'] ?? 30)} onChange={(e) => updateField('data.staleThresholdSec', Number(e.target.value))} className="w-full text-sm font-mono bg-white border border-slate-200 text-slate-900 rounded-lg px-3 py-2 focus:outline-none focus:border-[#0D597C]" />
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Gateway Offline Timeout (sec)</label>
-              <input type="number" value={Number(settings['data.gatewayOfflineSec'] ?? 45)} onChange={(e) => updateField('data.gatewayOfflineSec', Number(e.target.value))} className="w-full text-sm font-mono bg-white border border-slate-200 text-slate-900 rounded-lg px-3 py-2 focus:outline-none focus:border-[#EA580C]" />
+              <input type="number" value={Number(settings['data.gatewayOfflineSec'] ?? 45)} onChange={(e) => updateField('data.gatewayOfflineSec', Number(e.target.value))} className="w-full text-sm font-mono bg-white border border-slate-200 text-slate-900 rounded-lg px-3 py-2 focus:outline-none focus:border-[#0D597C]" />
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Alert Grouping Cooldown (sec)</label>
-              <input type="number" value={Number(settings['alerts.cooldownSec'] ?? 60)} onChange={(e) => updateField('alerts.cooldownSec', Number(e.target.value))} className="w-full text-sm font-mono bg-white border border-slate-200 text-slate-900 rounded-lg px-3 py-2 focus:outline-none focus:border-[#EA580C]" />
+              <input type="number" value={Number(settings['alerts.cooldownSec'] ?? 60)} onChange={(e) => updateField('alerts.cooldownSec', Number(e.target.value))} className="w-full text-sm font-mono bg-white border border-slate-200 text-slate-900 rounded-lg px-3 py-2 focus:outline-none focus:border-[#0D597C]" />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Critical Battery Alert Threshold (%)</label>
+              <input type="number" min={1} max={50} value={Number(settings['alerts.criticalBatteryPercent'] ?? 10)} onChange={(e) => updateField('alerts.criticalBatteryPercent', Number(e.target.value))} className="w-full text-sm font-mono bg-white border border-slate-200 text-slate-900 rounded-lg px-3 py-2 focus:outline-none focus:border-[#0D597C]" />
+              <span className="text-[11px] text-slate-500">Triggers a Critical alert when beacon battery falls below this level (default &lt; 10%).</span>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Low Battery Warning Threshold (%)</label>
+              <input type="number" min={5} max={80} value={Number(settings['alerts.lowBatteryPercent'] ?? 20)} onChange={(e) => updateField('alerts.lowBatteryPercent', Number(e.target.value))} className="w-full text-sm font-mono bg-white border border-slate-200 text-slate-900 rounded-lg px-3 py-2 focus:outline-none focus:border-[#0D597C]" />
+              <span className="text-[11px] text-slate-500">Triggers a Medium warning when battery falls below this level (default &lt; 20%).</span>
             </div>
           </fieldset>
 
@@ -413,7 +423,7 @@ export const SettingsPage: React.FC = () => {
             <div className="space-y-1">
               <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
                 {soundEnabled ? (
-                  <Volume2 className="w-4 h-4 text-[#C2410C]" />
+                  <Volume2 className="w-4 h-4 text-[#0D597C]" />
                 ) : (
                   <VolumeX className="w-4 h-4 text-amber-600" />
                 )}
@@ -430,7 +440,7 @@ export const SettingsPage: React.FC = () => {
               onClick={toggleSound}
               className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors ${
                 soundEnabled
-                  ? 'bg-[#FFF1E6] border-[#FED7AA] text-[#C2410C]'
+                  ? 'bg-[#EBF6FB] border-[#B6DFEF] text-[#0D597C]'
                   : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
               }`}
             >
@@ -452,30 +462,30 @@ export const SettingsPage: React.FC = () => {
               </div>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <label className="flex items-center gap-2.5 p-3 rounded-xl border border-[#E1E6EF] bg-[#FFF7ED]/50 text-xs font-semibold text-slate-800 cursor-pointer">
+              <label className="flex items-center gap-2.5 p-3 rounded-xl border border-[#E1E6EF] bg-[#EBF6FB]/50 text-xs font-semibold text-slate-800 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={Boolean(settings['ai.anomalyDetectionEnabled'])}
                   onChange={(e) => updateField('ai.anomalyDetectionEnabled', e.target.checked)}
-                  className="accent-[#EA580C]"
+                  className="accent-[#0D597C]"
                 />
                 <span>Enable Route Anomaly Detection</span>
               </label>
-              <label className="flex items-center gap-2.5 p-3 rounded-xl border border-[#E1E6EF] bg-[#FFF7ED]/50 text-xs font-semibold text-slate-800 cursor-pointer">
+              <label className="flex items-center gap-2.5 p-3 rounded-xl border border-[#E1E6EF] bg-[#EBF6FB]/50 text-xs font-semibold text-slate-800 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={Boolean(settings['ai.etaPredictionEnabled'])}
                   onChange={(e) => updateField('ai.etaPredictionEnabled', e.target.checked)}
-                  className="accent-[#EA580C]"
+                  className="accent-[#0D597C]"
                 />
                 <span>Enable Dispatch ETA Prediction</span>
               </label>
-              <label className="flex items-center gap-2.5 p-3 rounded-xl border border-[#E1E6EF] bg-[#FFF7ED]/50 text-xs font-semibold text-slate-800 cursor-pointer">
+              <label className="flex items-center gap-2.5 p-3 rounded-xl border border-[#E1E6EF] bg-[#EBF6FB]/50 text-xs font-semibold text-slate-800 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={Boolean(settings['ai.congestionForecastEnabled'])}
                   onChange={(e) => updateField('ai.congestionForecastEnabled', e.target.checked)}
-                  className="accent-[#EA580C]"
+                  className="accent-[#0D597C]"
                 />
                 <span>Enable Zone Congestion Forecast</span>
               </label>
@@ -489,7 +499,7 @@ export const SettingsPage: React.FC = () => {
                   max={100}
                   value={Number(settings['ai.anomalyThreshold'] ?? 60)}
                   onChange={(e) => updateField('ai.anomalyThreshold', Number(e.target.value))}
-                  className="w-full text-sm font-mono bg-white border border-slate-200 text-slate-900 rounded-lg px-3 py-2 focus:outline-none focus:border-[#EA580C]"
+                  className="w-full text-sm font-mono bg-white border border-slate-200 text-slate-900 rounded-lg px-3 py-2 focus:outline-none focus:border-[#0D597C]"
                 />
               </div>
               <div>
@@ -501,7 +511,7 @@ export const SettingsPage: React.FC = () => {
                   max={5}
                   value={Number(settings['ai.dwellThresholdMultiplier'] ?? 1.25)}
                   onChange={(e) => updateField('ai.dwellThresholdMultiplier', Number(e.target.value))}
-                  className="w-full text-sm font-mono bg-white border border-slate-200 text-slate-900 rounded-lg px-3 py-2 focus:outline-none focus:border-[#EA580C]"
+                  className="w-full text-sm font-mono bg-white border border-slate-200 text-slate-900 rounded-lg px-3 py-2 focus:outline-none focus:border-[#0D597C]"
                 />
               </div>
             </div>
@@ -520,7 +530,7 @@ export const SettingsPage: React.FC = () => {
                 type="button"
                 disabled={recomputing}
                 onClick={handleRecomputeAll}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#C2410C] bg-[#FFF1E6] hover:bg-[#FFEDD5] border border-[#FED7AA] rounded-lg transition-colors disabled:opacity-60"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#0D597C] bg-[#EBF6FB] hover:bg-[#DCF0F9] border border-[#B6DFEF] rounded-lg transition-colors disabled:opacity-60"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${recomputing ? 'animate-spin' : ''}`} />
                 <span>{recomputing ? 'Recomputing...' : 'Recompute Forecasts'}</span>
@@ -553,7 +563,7 @@ export const SettingsPage: React.FC = () => {
                           onClick={() => handleUpdateModel(m, { is_active: !m.is_active })}
                           className={`px-3 py-1.5 rounded-lg border font-semibold transition-colors ${
                             m.is_active
-                              ? 'bg-[#FFF1E6] border-[#FED7AA] text-[#C2410C]'
+                              ? 'bg-[#EBF6FB] border-[#B6DFEF] text-[#0D597C]'
                               : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
                           }`}
                         >
@@ -567,7 +577,7 @@ export const SettingsPage: React.FC = () => {
                           onChange={(e) =>
                             handleUpdateModel(m, { status: e.target.value as ModelVersion['status'] })
                           }
-                          className="text-xs font-semibold text-slate-700 bg-[#F4F6FA] hover:bg-[#ECEEF4] border border-[#E1E6EF] rounded-lg px-2.5 py-1.5 cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#EA580C]"
+                          className="text-xs font-semibold text-slate-700 bg-[#F4F6FA] hover:bg-[#ECEEF4] border border-[#E1E6EF] rounded-lg px-2.5 py-1.5 cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#0D597C]"
                         >
                           <option value="Active">Active (Validated)</option>
                           <option value="Baseline">Baseline</option>
@@ -590,16 +600,16 @@ export const SettingsPage: React.FC = () => {
 
                     {/* Inline Configuration Panel for ETA Estimator */}
                     {isEta && (
-                      <div className="rounded-xl border border-[#FED7AA] bg-[#FFF7ED]/70 p-4 space-y-3">
+                      <div className="rounded-xl border border-[#B6DFEF] bg-[#EBF6FB]/70 p-4 space-y-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex items-center gap-2 font-semibold text-slate-900">
-                            <SlidersHorizontal className="w-3.5 h-3.5 text-[#EA580C]" />
+                            <SlidersHorizontal className="w-3.5 h-3.5 text-[#0D597C]" />
                             <span>Dispatch ETA Estimator Parameters</span>
                           </div>
                           <button
                             type="button"
                             onClick={() => setActivePage('eta')}
-                            className="inline-flex items-center gap-1 font-semibold text-[#EA580C] hover:underline"
+                            className="inline-flex items-center gap-1 font-semibold text-[#0D597C] hover:underline"
                           >
                             <span>Open ETA &amp; Delays</span>
                             <ArrowUpRight className="w-3.5 h-3.5" />
@@ -617,7 +627,7 @@ export const SettingsPage: React.FC = () => {
                               max={500}
                               value={Number(settings['ai.etaMinCompletedCycles'] ?? 20)}
                               onChange={(e) => updateField('ai.etaMinCompletedCycles', Number(e.target.value))}
-                              className="w-full font-mono text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-900 focus:outline-none focus:border-[#EA580C]"
+                              className="w-full font-mono text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-900 focus:outline-none focus:border-[#0D597C]"
                             />
                             <span className="text-[10px] text-slate-500">Minimum comparable completed cycles for historical estimates</span>
                           </div>
@@ -632,7 +642,7 @@ export const SettingsPage: React.FC = () => {
                               max={50}
                               value={Number(settings['ai.etaQueueLoadThreshold'] ?? 2)}
                               onChange={(e) => updateField('ai.etaQueueLoadThreshold', Number(e.target.value))}
-                              className="w-full font-mono text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-900 focus:outline-none focus:border-[#EA580C]"
+                              className="w-full font-mono text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-900 focus:outline-none focus:border-[#0D597C]"
                             />
                             <span className="text-[10px] text-slate-500">Assets in zone before delay penalty</span>
                           </div>
@@ -648,7 +658,7 @@ export const SettingsPage: React.FC = () => {
                               max={1}
                               value={Number(settings['ai.etaQueuePenaltyPerAsset'] ?? 0.14)}
                               onChange={(e) => updateField('ai.etaQueuePenaltyPerAsset', Number(e.target.value))}
-                              className="w-full font-mono text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-900 focus:outline-none focus:border-[#EA580C]"
+                              className="w-full font-mono text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-900 focus:outline-none focus:border-[#0D597C]"
                             />
                             <span className="text-[10px] text-slate-500">Adjusts how strongly crowded zones affect ETA</span>
                           </div>
@@ -668,7 +678,7 @@ export const SettingsPage: React.FC = () => {
                                   Math.max(0.05, Math.min(0.95, Number(e.target.value) / 100))
                                 )
                               }
-                              className="w-full font-mono text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-900 focus:outline-none focus:border-[#EA580C]"
+                              className="w-full font-mono text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-900 focus:outline-none focus:border-[#0D597C]"
                             />
                             <span className="text-[10px] text-slate-500">Interval spread around predicted ETA</span>
                           </div>
@@ -688,7 +698,7 @@ export const SettingsPage: React.FC = () => {
                                   Math.max(0.5, Math.min(1, Number(e.target.value) / 100))
                                 )
                               }
-                              className="w-full font-mono text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-900 focus:outline-none focus:border-[#EA580C]"
+                              className="w-full font-mono text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-900 focus:outline-none focus:border-[#0D597C]"
                             />
                             <span className="text-[10px] text-slate-500">Triggers At Risk SLA warning</span>
                           </div>
@@ -703,7 +713,7 @@ export const SettingsPage: React.FC = () => {
                                 setNoteDrafts((prev) => ({ ...prev, [m.version]: e.target.value }))
                               }
                               placeholder="Calibration & validation notes..."
-                              className="flex-1 text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-800 focus:outline-none focus:border-[#EA580C]"
+                              className="flex-1 text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-800 focus:outline-none focus:border-[#0D597C]"
                             />
                             <button
                               type="button"
@@ -718,7 +728,7 @@ export const SettingsPage: React.FC = () => {
                             type="button"
                             disabled={saving}
                             onClick={() => handleSaveSettings('ETA Estimator configured and predictions recalculated')}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#EA580C] hover:bg-[#C2410C] rounded-lg transition-colors disabled:opacity-60"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#0D597C] hover:bg-[#0D597C] rounded-lg transition-colors disabled:opacity-60"
                           >
                             <Save className="w-3.5 h-3.5" />
                             <span>Apply &amp; Recompute ETA</span>
@@ -729,16 +739,16 @@ export const SettingsPage: React.FC = () => {
 
                     {/* Inline Configuration Panel for Zone Congestion Forecaster */}
                     {isCongestion && (
-                      <div className="rounded-xl border border-[#FED7AA] bg-[#FFF7ED]/70 p-4 space-y-3">
+                      <div className="rounded-xl border border-[#B6DFEF] bg-[#EBF6FB]/70 p-4 space-y-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex items-center gap-2 font-semibold text-slate-900">
-                            <SlidersHorizontal className="w-3.5 h-3.5 text-[#EA580C]" />
+                            <SlidersHorizontal className="w-3.5 h-3.5 text-[#0D597C]" />
                             <span>Zone Congestion Forecaster Parameters</span>
                           </div>
                           <button
                             type="button"
                             onClick={() => setActivePage('congestion')}
-                            className="inline-flex items-center gap-1 font-semibold text-[#EA580C] hover:underline"
+                            className="inline-flex items-center gap-1 font-semibold text-[#0D597C] hover:underline"
                           >
                             <span>Open Zone Congestion</span>
                             <ArrowUpRight className="w-3.5 h-3.5" />
@@ -756,7 +766,7 @@ export const SettingsPage: React.FC = () => {
                               max={240}
                               value={Number(settings['ai.congestionLookbackMinutes'] ?? 15)}
                               onChange={(e) => updateField('ai.congestionLookbackMinutes', Number(e.target.value))}
-                              className="w-full font-mono text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-900 focus:outline-none focus:border-[#EA580C]"
+                              className="w-full font-mono text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-900 focus:outline-none focus:border-[#0D597C]"
                             />
                             <span className="text-[10px] text-slate-500">Arrival/departure rate window</span>
                           </div>
@@ -771,7 +781,7 @@ export const SettingsPage: React.FC = () => {
                               max={50}
                               value={Number(settings['ai.congestionModerateOccupancy'] ?? 2)}
                               onChange={(e) => updateField('ai.congestionModerateOccupancy', Number(e.target.value))}
-                              className="w-full font-mono text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-900 focus:outline-none focus:border-[#EA580C]"
+                              className="w-full font-mono text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-900 focus:outline-none focus:border-[#0D597C]"
                             />
                             <span className="text-[10px] text-slate-500">Assets triggering Moderate risk</span>
                           </div>
@@ -786,7 +796,7 @@ export const SettingsPage: React.FC = () => {
                               max={50}
                               value={Number(settings['ai.congestionHighOccupancy'] ?? 3)}
                               onChange={(e) => updateField('ai.congestionHighOccupancy', Number(e.target.value))}
-                              className="w-full font-mono text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-900 focus:outline-none focus:border-[#EA580C]"
+                              className="w-full font-mono text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-900 focus:outline-none focus:border-[#0D597C]"
                             />
                             <span className="text-[10px] text-slate-500">Assets triggering High risk</span>
                           </div>
@@ -801,7 +811,7 @@ export const SettingsPage: React.FC = () => {
                               max={50}
                               value={Number(settings['ai.congestionCriticalOccupancy'] ?? 4)}
                               onChange={(e) => updateField('ai.congestionCriticalOccupancy', Number(e.target.value))}
-                              className="w-full font-mono text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-900 focus:outline-none focus:border-[#EA580C]"
+                              className="w-full font-mono text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-900 focus:outline-none focus:border-[#0D597C]"
                             />
                             <span className="text-[10px] text-slate-500">Assets triggering Critical risk</span>
                           </div>
@@ -816,7 +826,7 @@ export const SettingsPage: React.FC = () => {
                               max={100}
                               value={Number(settings['ai.congestionCriticalForecast10m'] ?? 5)}
                               onChange={(e) => updateField('ai.congestionCriticalForecast10m', Number(e.target.value))}
-                              className="w-full font-mono text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-900 focus:outline-none focus:border-[#EA580C]"
+                              className="w-full font-mono text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-900 focus:outline-none focus:border-[#0D597C]"
                             />
                             <span className="text-[10px] text-slate-500">Projected 10m count for Critical</span>
                           </div>
@@ -831,7 +841,7 @@ export const SettingsPage: React.FC = () => {
                                 setNoteDrafts((prev) => ({ ...prev, [m.version]: e.target.value }))
                               }
                               placeholder="Calibration & validation notes..."
-                              className="flex-1 text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-800 focus:outline-none focus:border-[#EA580C]"
+                              className="flex-1 text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-800 focus:outline-none focus:border-[#0D597C]"
                             />
                             <button
                               type="button"
@@ -846,7 +856,7 @@ export const SettingsPage: React.FC = () => {
                             type="button"
                             disabled={saving}
                             onClick={() => handleSaveSettings('Zone Congestion Forecaster updated and snapshot recomputed')}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#EA580C] hover:bg-[#C2410C] rounded-lg transition-colors disabled:opacity-60"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#0D597C] hover:bg-[#0D597C] rounded-lg transition-colors disabled:opacity-60"
                           >
                             <Save className="w-3.5 h-3.5" />
                             <span>Apply &amp; Recompute Forecast</span>
@@ -865,13 +875,13 @@ export const SettingsPage: React.FC = () => {
                             setNoteDrafts((prev) => ({ ...prev, [m.version]: e.target.value }))
                           }
                           placeholder="Calibration & validation notes..."
-                          className="flex-1 min-w-[200px] text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-800 focus:outline-none focus:border-[#EA580C]"
+                          className="flex-1 min-w-[200px] text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-800 focus:outline-none focus:border-[#0D597C]"
                         />
                         <button
                           type="button"
                           disabled={isBusy}
                           onClick={() => handleUpdateModel(m, { calibration_notes: noteDrafts[m.version] ?? '' })}
-                          className="px-3 py-1.5 text-xs font-semibold bg-[#EA580C] hover:bg-[#C2410C] text-white rounded-lg"
+                          className="px-3 py-1.5 text-xs font-semibold bg-[#0D597C] hover:bg-[#0D597C] text-white rounded-lg"
                         >
                           Save Note
                         </button>
@@ -892,7 +902,7 @@ export const SettingsPage: React.FC = () => {
             <button
               type="button"
               onClick={() => setShowAddUser(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#EA580C] hover:bg-[#C2410C] rounded-lg"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#0D597C] hover:bg-[#0D597C] rounded-lg"
             >
               <UserPlus className="w-3.5 h-3.5" /> Add User
             </button>
@@ -911,11 +921,11 @@ export const SettingsPage: React.FC = () => {
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {users.map((u) => (
-                  <tr key={u.id} className="hover:bg-[#FFF7ED]">
+                  <tr key={u.id} className="hover:bg-[#EBF6FB]">
                     <td className="py-2.5 px-4 font-mono font-semibold text-slate-900">@{u.username}</td>
                     <td className="py-2.5 px-3 text-slate-800">{u.full_name}</td>
                     <td className="py-2.5 px-3 text-slate-600">{u.email}</td>
-                    <td className="py-2.5 px-3 font-medium text-[#C2410C]">{u.role_name}</td>
+                    <td className="py-2.5 px-3 font-medium text-[#0D597C]">{u.role_name}</td>
                     <td className="py-2.5 px-3">
                       <StatusLabel label={u.is_active ? 'Active' : 'Offline'} />
                     </td>
@@ -942,23 +952,23 @@ export const SettingsPage: React.FC = () => {
             <h3 className="text-lg font-semibold text-slate-900">Create User Account</h3>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Username *</label>
-              <input required value={uName} onChange={(e) => setUName(e.target.value)} className="w-full text-sm font-mono bg-white border border-slate-200 text-slate-900 rounded-lg px-3 py-2 focus:outline-none focus:border-[#EA580C]" />
+              <input required value={uName} onChange={(e) => setUName(e.target.value)} className="w-full text-sm font-mono bg-white border border-slate-200 text-slate-900 rounded-lg px-3 py-2 focus:outline-none focus:border-[#0D597C]" />
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Full Name *</label>
-              <input required value={uFull} onChange={(e) => setUFull(e.target.value)} className="w-full text-sm bg-white border border-slate-200 text-slate-900 rounded-lg px-3 py-2 focus:outline-none focus:border-[#EA580C]" />
+              <input required value={uFull} onChange={(e) => setUFull(e.target.value)} className="w-full text-sm bg-white border border-slate-200 text-slate-900 rounded-lg px-3 py-2 focus:outline-none focus:border-[#0D597C]" />
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Email *</label>
-              <input type="email" required value={uEmail} onChange={(e) => setUEmail(e.target.value)} className="w-full text-sm bg-white border border-slate-200 text-slate-900 rounded-lg px-3 py-2 focus:outline-none focus:border-[#EA580C]" />
+              <input type="email" required value={uEmail} onChange={(e) => setUEmail(e.target.value)} className="w-full text-sm bg-white border border-slate-200 text-slate-900 rounded-lg px-3 py-2 focus:outline-none focus:border-[#0D597C]" />
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Password *</label>
-              <input type="password" required value={uPass} onChange={(e) => setUPass(e.target.value)} className="w-full text-sm bg-white border border-slate-200 text-slate-900 rounded-lg px-3 py-2 focus:outline-none focus:border-[#EA580C]" />
+              <input type="password" required value={uPass} onChange={(e) => setUPass(e.target.value)} className="w-full text-sm bg-white border border-slate-200 text-slate-900 rounded-lg px-3 py-2 focus:outline-none focus:border-[#0D597C]" />
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Role</label>
-              <select value={uRole} onChange={(e) => setURole(e.target.value)} className="w-full text-sm border border-slate-200 rounded-lg px-3 py-2 bg-white text-slate-900 focus:outline-none focus:border-[#EA580C]">
+              <select value={uRole} onChange={(e) => setURole(e.target.value)} className="w-full text-sm border border-slate-200 rounded-lg px-3 py-2 bg-white text-slate-900 focus:outline-none focus:border-[#0D597C]">
                 {roles.map((r) => (
                   <option key={r.id} value={r.id}>{r.name}</option>
                 ))}
@@ -966,7 +976,7 @@ export const SettingsPage: React.FC = () => {
             </div>
             <div className="flex justify-end gap-3 pt-2">
               <button type="button" onClick={() => setShowAddUser(false)} className="px-4 py-2 text-xs font-medium bg-slate-100 text-slate-700 hover:bg-slate-200 rounded-lg">Cancel</button>
-              <button type="submit" className="px-4 py-2 text-xs font-semibold text-white bg-[#EA580C] hover:bg-[#C2410C] rounded-lg">Create User</button>
+              <button type="submit" className="px-4 py-2 text-xs font-semibold text-white bg-[#0D597C] hover:bg-[#0D597C] rounded-lg">Create User</button>
             </div>
           </form>
         </div>

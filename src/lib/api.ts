@@ -1,3 +1,4 @@
+import { reportColumnLabel, type ReportChart, type ReportRow } from './reportCharts.js';
 import type { DataMode } from '../types/index.js';
 
 let authToken: string | null = localStorage.getItem('ble_auth_token');
@@ -169,40 +170,150 @@ export function exportRowsToCsv(filename: string, rows: Array<Record<string, unk
   URL.revokeObjectURL(url);
 }
 
-export async function exportRowsToPdf(title: string, subtitle: string, rows: Array<Record<string, unknown>>) {
+export async function exportRowsToPdf(
+  title: string,
+  subtitle: string,
+  rows: ReportRow[],
+  chart: ReportChart | null = null,
+  secondaryChart: ReportChart | null = null,
+) {
   const { jsPDF } = await import('jspdf');
   const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
-  doc.setFontSize(14);
-  doc.text(title, 40, 40);
-  doc.setFontSize(9);
-  doc.setTextColor(100);
-  doc.text(subtitle, 40, 56);
-  doc.setTextColor(20);
+  const margin = 36;
+  const contentWidth = doc.internal.pageSize.getWidth() - 2 * margin;
+  const pageBottom = doc.internal.pageSize.getHeight() - margin;
+  const lineHeight = 10;
+  let y = margin;
+  let pageContentStart = 0;
 
-  if (!rows.length) {
-    doc.text('No records available for the selected filters.', 40, 90);
-    doc.save(`${title.toLowerCase().replace(/\s+/g, '_')}.pdf`);
-    return;
-  }
+  const drawPageTitle = () => {
+    doc.setTextColor(20);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(15);
+    doc.text(title, margin, margin);
+    doc.setTextColor(75);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9);
+    const details = doc.splitTextToSize(subtitle, contentWidth) as string[];
+    doc.text(details, margin, margin + 16, { lineHeightFactor: lineHeight / 9 });
+    y = margin + 16 + details.length * lineHeight + 12;
+    pageContentStart = y;
+  };
+  const addPage = () => {
+    doc.addPage();
+    drawPageTitle();
+  };
+  drawPageTitle();
 
-  const keys = Object.keys(rows[0]).slice(0, 7);
-  const startY = 82;
-  const colW = Math.floor(760 / keys.length);
-
-  doc.setFontSize(8);
-  doc.setFont('helvetica', 'bold');
-  keys.forEach((k, idx) => doc.text(k.slice(0, 18), 40 + idx * colW, startY));
-  doc.line(40, startY + 4, 800, startY + 4);
-
-  doc.setFont('helvetica', 'normal');
-  let y = startY + 18;
-  for (const row of rows.slice(0, 28)) {
-    keys.forEach((k, idx) => {
-      const val = String(row[k] ?? '').slice(0, 22);
-      doc.text(val, 40 + idx * colW, y);
-    });
+  const renderChartSection = (c: ReportChart) => {
+    if (!c.points.length) return;
+    const scale = Math.max(1, ...c.points.map((point) => point.value));
+    const labelWidth = 170;
+    const barWidth = contentWidth - labelWidth - 65;
+    const drawChartTitle = () => {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(11);
+      doc.setTextColor(20);
+      doc.text(`${c.title} (${c.unit})`, margin, y);
+      y += 14;
+    };
+    drawChartTitle();
+    for (const point of c.points) {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8);
+      const label = point.label.replaceAll('≥', '>=').replaceAll('≤', '<=');
+      const lines = doc.splitTextToSize(label, labelWidth - 10) as string[];
+      const height = Math.max(15, lines.length * lineHeight + 3);
+      if (y + height > pageBottom) {
+        addPage();
+        drawChartTitle();
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8);
+      }
+      doc.setTextColor(25);
+      doc.text(lines, margin, y + 8, { lineHeightFactor: lineHeight / 8 });
+      doc.setFillColor(235, 239, 245);
+      doc.rect(margin + labelWidth, y, barWidth, 9, 'F');
+      if (point.value > 0) {
+        doc.setFillColor(13, 89, 124);
+        doc.rect(margin + labelWidth, y, (point.value / scale) * barWidth, 9, 'F');
+      }
+      doc.text(String(point.value), margin + contentWidth, y + 8, { align: 'right' });
+      y += height;
+    }
     y += 16;
-    if (y > 550) break;
+  };
+
+  if (chart) renderChartSection(chart);
+  if (secondaryChart) renderChartSection(secondaryChart);
+
+  const keys = Object.keys(rows[0] ?? {});
+  if (keys.length) {
+    const columnWidth = contentWidth / keys.length;
+    const inset = 4;
+    const fontSize = 8;
+    const writeCells = (cells: string[][]) => {
+      cells.forEach((cell, index) => {
+        if (cell.length) {
+          doc.text(cell, margin + index * columnWidth + inset, y + 10, { lineHeightFactor: lineHeight / fontSize });
+        }
+      });
+    };
+    const columnHeaders = keys.map((key) => {
+      doc.setFontSize(fontSize);
+      doc.setFont('helvetica', 'bold');
+      return doc.splitTextToSize(reportColumnLabel(key), columnWidth - 2 * inset) as string[];
+    });
+    const headerHeight = Math.max(...columnHeaders.map((cell) => cell.length)) * lineHeight + 6;
+    const drawTableHeader = () => {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(fontSize);
+      doc.setTextColor(20);
+      doc.setFillColor(226, 232, 240);
+      doc.rect(margin, y, contentWidth, headerHeight, 'F');
+      writeCells(columnHeaders);
+      y += headerHeight;
+      doc.setFont('helvetica', 'normal');
+    };
+
+    if (y + headerHeight + lineHeight + 6 > pageBottom) addPage();
+    drawTableHeader();
+
+    for (const [index, row] of rows.entries()) {
+      const cells = keys.map((key) => doc.splitTextToSize(String(row[key] ?? ''), columnWidth - 2 * inset) as string[]);
+      const rowLines = Math.max(1, ...cells.map((cell) => cell.length));
+      const fullPageLines = Math.floor((pageBottom - pageContentStart - headerHeight - 6) / lineHeight);
+      if (rowLines <= fullPageLines && y + rowLines * lineHeight + 6 > pageBottom) {
+        addPage();
+        drawTableHeader();
+      }
+      let offset = 0;
+      while (offset < rowLines) {
+        const availableLines = Math.floor((pageBottom - y - 6) / lineHeight);
+        if (availableLines < 1) {
+          addPage();
+          drawTableHeader();
+          continue;
+        }
+        const lines = Math.min(availableLines, rowLines - offset);
+        const height = lines * lineHeight + 6;
+        doc.setFillColor(index % 2 === 0 ? '#ffffff' : '#f3f4f6');
+        doc.rect(margin, y, contentWidth, height, 'F');
+        writeCells(cells.map((cell) => cell.slice(offset, offset + lines)));
+        y += height;
+        offset += lines;
+      }
+    }
+  } else {
+    doc.text('No records available for the selected filters.', margin, y);
   }
-  doc.save(`${title.toLowerCase().replace(/\s+/g, '_')}.pdf`);
+
+  const pageCount = doc.getNumberOfPages();
+  for (let page = 1; page <= pageCount; page += 1) {
+    doc.setPage(page);
+    doc.setFontSize(8);
+    doc.setTextColor(90);
+    doc.text(`Page ${page} of ${pageCount}`, margin + contentWidth, pageBottom + 18, { align: 'right' });
+  }
+  doc.save(`${title.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/_$/, '')}.pdf`);
 }

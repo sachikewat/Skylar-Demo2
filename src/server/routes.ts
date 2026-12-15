@@ -22,8 +22,10 @@ import {
   updateCongestionSnapshot,
   recomputeAllEtaPredictions,
   getSetting,
+  getBatteryThresholds,
   logGatewayEvent,
   normalizeSeverity,
+  normalizeAlertSeverity,
 } from './analytics.ts';
 import { getMarkovModelSummary, initializeMarkovModel, rebuildMarkovFromHistory } from './markov.ts';
 import { getOnboardingStatus, getSystemStatusSummary } from './statusService.ts';
@@ -39,6 +41,7 @@ import { authorizeLiveGatewayIngest, extractIngestCredentialsFromExpress } from 
 import { liveManager } from './liveManager.ts';
 import { gatewayApiService, type GatewayApiEndpointKey } from './gatewayApiService.ts';
 import { realtimeHub } from './realtime.ts';
+import { WORKFLOW_ANOMALY_DEFAULT_SCORE } from '../lib/telemetryThresholds.ts';
 import type { DataMode } from '../types/index.ts';
 
 const rateBuckets = new Map<string, { count: number; resetAt: number }>();
@@ -856,7 +859,7 @@ export function createApiRouter() {
       movementTimeline: moves,
       alerts: (alerts as Array<Record<string, unknown>>).map((a) => ({
         ...a,
-        severity: normalizeSeverity(String(a.severity || 'Low')),
+        severity: normalizeAlertSeverity(String(a.severity || 'Low')),
       })),
       openAnomalies: openAnomalies.map((a) => ({
         ...a,
@@ -1910,6 +1913,7 @@ export function createApiRouter() {
         : rows;
 
     res.json({
+      batteryThresholds: getBatteryThresholds(),
       beacons: filteredRows.map((r) => ({
         ...r,
         imu_available: Boolean(r.imu_available),
@@ -2136,6 +2140,10 @@ export function createApiRouter() {
         supporting_obs: JSON.parse(String(r.supporting_obs_json)),
       })),
       operatorActions: actions,
+      methodology: {
+        enabled: getSetting<boolean>('ai.anomalyDetectionEnabled', true),
+        threshold: getSetting<number>('ai.anomalyThreshold', WORKFLOW_ANOMALY_DEFAULT_SCORE),
+      },
       observationCount,
       movementEvidence,
       analyticsMeta,
@@ -2671,7 +2679,7 @@ export function createApiRouter() {
     res.json({
       alerts: alerts.map((a) => ({
         ...a,
-        severity: normalizeSeverity(String(a.severity || 'Low')),
+        severity: normalizeAlertSeverity(String(a.severity || 'Low')),
       })),
       ...(req.query.includeStatus === 'false' ? {} : { systemStatus: getSystemStatusSummary(mode, false) }),
     });
@@ -2787,8 +2795,9 @@ export function createApiRouter() {
       case 'beacon-battery':
         rows = db
           .prepare(
-            `SELECT b.beacon_id, b.device_model, b.battery_level, b.status, b.signal_status, b.last_rssi, b.last_seen_utc, a.asset_id as assigned_asset
+            `SELECT b.beacon_id, b.device_model, b.battery_level, b.status, b.signal_status, b.last_rssi, b.last_seen_utc, a.asset_id as assigned_asset, z.name as current_zone
              FROM beacons b LEFT JOIN assets a ON a.beacon_id = b.beacon_id AND a.data_mode = b.data_mode
+             LEFT JOIN zones z ON z.id = a.current_zone_id AND z.data_mode = b.data_mode
              WHERE b.data_mode = ?`
           )
           .all(mode);
@@ -2801,13 +2810,35 @@ export function createApiRouter() {
     }
 
     let filtered = rows as Array<Record<string, unknown>>;
+    if (reportType === 'gateway-health') {
+      const connectivity = getSystemStatusSummary(mode, false);
+      const detailsById = new Map(connectivity.gateways.map((gateway) => [gateway.gateway_id, gateway]));
+      const mappings = getGatewayZonesMap(mode);
+      filtered = filtered
+        .filter((row) => !zoneName || zoneName === 'ALL' ||
+          mappings.get(String(row.gateway_id))?.some((zone) => zone.zone_name === zoneName))
+        .map((row) => {
+          const detail = detailsById.get(String(row.gateway_id));
+          return {
+            ...row,
+            status: detail?.status ?? 'Disabled',
+            offline_threshold_sec: mode === 'LIVE' ? detail?.offline_threshold_sec ?? null : null,
+          };
+        });
+    }
     if (assetId && assetId !== 'ALL') {
       filtered = filtered.filter((r) => r.asset_id === assetId || r.assigned_asset === assetId);
     }
-    if (zoneName && zoneName !== 'ALL') {
+    if (reportType !== 'gateway-health' && zoneName && zoneName !== 'ALL') {
       filtered = filtered.filter((r) => r.current_zone === zoneName || r.zone_name === zoneName || r.to_zone === zoneName || r.name === zoneName);
     }
-    res.json({ reportType, dataMode: mode, generatedAtUtc: new Date().toISOString(), rows: filtered });
+    res.json({
+      reportType,
+      dataMode: mode,
+      generatedAtUtc: new Date().toISOString(),
+      rows: filtered,
+      ...(reportType === 'beacon-battery' ? { batteryThresholds: getBatteryThresholds() } : {}),
+    });
   });
 
   // ---------------- SETTINGS, MODELS & USERS ----------------
@@ -2827,6 +2858,15 @@ export function createApiRouter() {
   router.put('/settings', requirePermission('write:settings'), (req: AuthedRequest, res: Response) => {
     const mode = getDataMode(req);
     const updates = (req.body?.settings || {}) as Record<string, unknown>;
+    if ('alerts.criticalBatteryPercent' in updates || 'alerts.lowBatteryPercent' in updates) {
+      const saved = getBatteryThresholds();
+      const critical = 'alerts.criticalBatteryPercent' in updates ? updates['alerts.criticalBatteryPercent'] : saved.critical;
+      const low = 'alerts.lowBatteryPercent' in updates ? updates['alerts.lowBatteryPercent'] : saved.low;
+      if (typeof critical !== 'number' || !Number.isInteger(critical) || critical < 1 || critical > 50 ||
+          typeof low !== 'number' || !Number.isInteger(low) || low < 5 || low > 80 || low <= critical) {
+        return res.status(400).json({ error: 'Use whole percentages. Critical must be 1–50%, and Low must be 5–80% and higher than Critical.' });
+      }
+    }
     const now = new Date().toISOString();
     const stmt = db.prepare(
       `INSERT INTO system_settings (key, value_json, category, updated_at_utc) VALUES (?, ?, ?, ?)

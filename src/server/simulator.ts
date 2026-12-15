@@ -1,5 +1,6 @@
 import { db, resetDemoData } from './db.ts';
-import { processObservation, createAlertWithCooldown } from './analytics.ts';
+import { DEMO_CRITICAL_BATTERY_PERCENT } from '../lib/telemetryThresholds.ts';
+import { processObservation, createAlertWithCooldown, getBatteryThresholds } from './analytics.ts';
 import { realtimeHub } from './realtime.ts';
 import type { DemoScenarioId, SimulatorStatus } from '../types/index.ts';
 
@@ -339,7 +340,7 @@ class DemoSimulator {
             accel_x: 0.02,
             accel_y: 0.01,
             accel_z: 9.81,
-            battery: 12,
+            battery: Math.min(DEMO_CRITICAL_BATTERY_PERCENT, getBatteryThresholds().critical - 1),
             source: 'DEMO_SIMULATOR',
           },
           'DEMO'
@@ -428,7 +429,7 @@ class DemoSimulator {
         .prepare("SELECT battery_level FROM beacons WHERE beacon_id = ? AND data_mode = 'DEMO'")
         .get(plan.beaconId) as { battery_level: number | null } | undefined;
       const battery = plan.lowBatteryInjected
-        ? 12
+        ? Math.min(DEMO_CRITICAL_BATTERY_PERCENT, getBatteryThresholds().critical - 1)
         : Math.max(15, (beaconRow?.battery_level ?? 90) - (this.tickCount % 25 === 0 ? 1 : 0));
 
       await processObservation(

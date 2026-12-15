@@ -17,6 +17,7 @@ export const NotificationsPage: React.FC = () => {
   const { dataMode, refreshTick, notify, setActivePage, soundEnabled, toggleSound, user, triggerRefresh } = useApp();
   const [sevFilter, setSevFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState('ALL');
+  const [quickTag, setQuickTag] = useState<'ALL' | 'BATTERY_CRITICAL' | 'GATEWAY'>('ALL');
 
   const canActionAlerts = hasPermission(user, 'write:anomalies');
   const canEditSettings = hasPermission(user, 'write:settings');
@@ -46,8 +47,14 @@ export const NotificationsPage: React.FC = () => {
   const filtered = alerts.filter((a) => {
     if (sevFilter !== 'ALL' && a.severity !== sevFilter) return false;
     if (statusFilter !== 'ALL' && a.status !== statusFilter) return false;
+    if (quickTag === 'BATTERY_CRITICAL' && !(a.alert_type === 'Beacon Critical Battery' || (a.severity === 'Critical' && a.alert_type.toLowerCase().includes('battery')))) return false;
+    if (quickTag === 'GATEWAY' && !(`${a.alert_type} ${a.title}`.toLowerCase().includes('gateway') || `${a.alert_type} ${a.title}`.toLowerCase().includes('disconnect'))) return false;
     return true;
   });
+
+  const criticalBatteryCount = alerts.filter(
+    (a) => a.status !== 'Resolved' && (a.alert_type === 'Beacon Critical Battery' || (a.severity === 'Critical' && a.alert_type.toLowerCase().includes('battery')))
+  ).length;
 
   const isDisconnectAlert = (al: AlertItem) =>
     `${al.alert_type} ${al.title}`.toLowerCase().includes('disconnect') ||
@@ -65,17 +72,17 @@ export const NotificationsPage: React.FC = () => {
         <div>
           <h1 className="text-xl font-bold text-slate-900">Notifications &amp; Alert Management</h1>
           <p className="text-sm text-slate-600">
-            Gateway disconnection and unusual movement alerts with High / Medium / Low severity and trigger conditions ({dataMode === 'DEMO' ? 'SIMULATED DATA' : 'LIVE DATA'}).
+            Review beacon battery, gateway connectivity, and workflow alerts with their trigger conditions ({dataMode === 'DEMO' ? 'SIMULATED DATA' : 'LIVE DATA'}).
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={toggleSound}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-white border border-slate-300 hover:bg-slate-50 rounded-lg text-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-white border border-slate-300 hover:bg-slate-50 rounded-lg text-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
           >
             {soundEnabled ? (
-              <Volume2 className="w-3.5 h-3.5 text-[#C2410C]" aria-hidden="true" />
+              <Volume2 className="w-3.5 h-3.5 text-[#0D597C]" aria-hidden="true" />
             ) : (
               <VolumeX className="w-3.5 h-3.5 text-amber-700" aria-hidden="true" />
             )}
@@ -91,7 +98,7 @@ export const NotificationsPage: React.FC = () => {
                 onAction: () => setActivePage('notifications'),
               })
             }
-            className="px-3.5 py-2 text-xs font-semibold bg-[#FFF1E6] border border-[#FED7AA] hover:bg-[#FFEDD5] rounded-lg text-[#9A3412] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+            className="px-3.5 py-2 text-xs font-semibold bg-[#EBF6FB] border border-[#B6DFEF] hover:bg-[#DCF0F9] rounded-lg text-[#09415B] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
           >
             Test Alert Popup
           </button>
@@ -99,7 +106,7 @@ export const NotificationsPage: React.FC = () => {
             <button
               type="button"
               onClick={() => setActivePage('settings')}
-              className="px-3.5 py-2 text-xs font-medium bg-white border border-slate-300 hover:bg-slate-50 rounded-lg text-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+              className="px-3.5 py-2 text-xs font-medium bg-white border border-slate-300 hover:bg-slate-50 rounded-lg text-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
             >
               Alert Cooldown Settings
             </button>
@@ -109,29 +116,55 @@ export const NotificationsPage: React.FC = () => {
 
       {error && data && <PageErrorBanner message={error} onRetry={() => void reload()} />}
 
-      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap gap-3">
-        <select
-          aria-label="Filter alerts by severity"
-          value={sevFilter}
-          onChange={(e) => setSevFilter(e.target.value)}
-          className="text-sm border border-slate-300 rounded-lg px-3 py-1.5 bg-white text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
-        >
-          <option value="ALL">All Severities</option>
-          <option value="High">High</option>
-          <option value="Medium">Medium</option>
-          <option value="Low">Low</option>
-        </select>
-        <select
-          aria-label="Filter alerts by status"
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value)}
-          className="text-sm border border-slate-300 rounded-lg px-3 py-1.5 bg-white text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
-        >
-          <option value="ALL">All Statuses</option>
-          <option value="Active">Active</option>
-          <option value="Acknowledged">Acknowledged</option>
-          <option value="Resolved">Resolved</option>
-        </select>
+      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-3">
+          <select
+            aria-label="Filter alerts by severity"
+            value={sevFilter}
+            onChange={(e) => setSevFilter(e.target.value)}
+            className="text-sm border border-slate-300 rounded-lg px-3 py-1.5 bg-white text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
+          >
+            <option value="ALL">All Severities</option>
+            <option value="Critical">Critical</option>
+            <option value="High">High</option>
+            <option value="Medium">Medium</option>
+            <option value="Low">Low</option>
+          </select>
+          <select
+            aria-label="Filter alerts by status"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className="text-sm border border-slate-300 rounded-lg px-3 py-1.5 bg-white text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
+          >
+            <option value="ALL">All Statuses</option>
+            <option value="Active">Active</option>
+            <option value="Acknowledged">Acknowledged</option>
+            <option value="Resolved">Resolved</option>
+          </select>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          <button
+            type="button"
+            onClick={() => setQuickTag('ALL')}
+            className={`px-2.5 py-1 rounded-lg border font-medium ${quickTag === 'ALL' ? 'bg-[#EBF6FB] border-[#B6DFEF] text-[#09415B]' : 'border-slate-200 text-slate-700 hover:bg-slate-50'}`}
+          >
+            All Types
+          </button>
+          <button
+            type="button"
+            onClick={() => setQuickTag((t) => (t === 'BATTERY_CRITICAL' ? 'ALL' : 'BATTERY_CRITICAL'))}
+            className={`px-2.5 py-1 rounded-lg border font-medium ${quickTag === 'BATTERY_CRITICAL' ? 'bg-red-100 border-red-300 text-red-900' : 'border-slate-200 text-slate-700 hover:bg-slate-50'}`}
+          >
+            Critical Battery{criticalBatteryCount > 0 ? ` (${criticalBatteryCount})` : ''}
+          </button>
+          <button
+            type="button"
+            onClick={() => setQuickTag((t) => (t === 'GATEWAY' ? 'ALL' : 'GATEWAY'))}
+            className={`px-2.5 py-1 rounded-lg border font-medium ${quickTag === 'GATEWAY' ? 'bg-amber-100 border-amber-300 text-amber-900' : 'border-slate-200 text-slate-700 hover:bg-slate-50'}`}
+          >
+            Gateway Connectivity
+          </button>
+        </div>
       </div>
 
       {loading && !data ? (
@@ -149,7 +182,7 @@ export const NotificationsPage: React.FC = () => {
                   : 'No alerts match the selected filters'}
               </div>
               <p className="text-xs text-slate-600">
-                Gateway disconnections and unusual asset movement alerts appear here with trigger conditions and severity ratings.
+                Battery, connectivity, and movement alerts appear here when a threshold is crossed.
               </p>
             </div>
           ) : (
@@ -192,7 +225,7 @@ export const NotificationsPage: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => void handleAction(al.alert_uid, 'acknowledge')}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+                          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
                         >
                           <Check className="w-3.5 h-3.5" aria-hidden="true" /> Acknowledge
                         </button>
@@ -201,7 +234,7 @@ export const NotificationsPage: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => void handleAction(al.alert_uid, 'resolve')}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-emerald-700 text-white hover:bg-emerald-800 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+                          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-emerald-700 text-white hover:bg-emerald-800 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
                         >
                           <CheckCheck className="w-3.5 h-3.5" aria-hidden="true" /> Resolve
                         </button>

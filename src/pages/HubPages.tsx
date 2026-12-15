@@ -41,7 +41,7 @@ const HubTabBar: React.FC<{ tabs: TabDef[]; active: NavPageId; onSelect: (id: Na
   active,
   onSelect,
 }) => (
-  <nav aria-label="Section navigation" className="mb-5 flex flex-wrap items-center gap-1 rounded-xl border border-[var(--line-soft)] bg-white p-1.5">
+  <nav aria-label="Section navigation" className="mb-5 flex flex-wrap items-center gap-1.5 rounded-xl border border-[var(--line-soft)] bg-white p-1.5 shadow-xs">
     {tabs.map((tab) => {
       const Icon = tab.icon;
       const isSelected = active === tab.id;
@@ -51,9 +51,9 @@ const HubTabBar: React.FC<{ tabs: TabDef[]; active: NavPageId; onSelect: (id: Na
           type="button"
           onClick={() => onSelect(tab.id)}
           aria-current={isSelected ? 'page' : undefined}
-          className={`inline-flex min-h-9 items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-semibold transition-colors sm:px-3 ${
+          className={`inline-flex min-h-9 items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-semibold transition-colors sm:px-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C] ${
             isSelected
-              ? 'bg-orange-100 text-orange-950'
+              ? 'bg-[#EBF6FB] text-[#09415B] ring-1 ring-inset ring-[#B6DFEF]'
               : 'text-slate-700 hover:bg-slate-100 hover:text-slate-950'
           }`}
         >

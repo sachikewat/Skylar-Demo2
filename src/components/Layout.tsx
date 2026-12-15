@@ -62,11 +62,11 @@ interface SearchPageEntry {
 const SEARCH_PAGES: SearchPageEntry[] = [
   { id: 'overview', label: 'Warehouse Dashboard', section: 'Workspace', keywords: 'overview summary kpis home' },
   { id: 'live-tracking', label: 'Live Tracking', section: 'Workspace', keywords: 'map floorplan rssi signal assets' },
-  { id: 'anomalies', label: 'Anomalies', section: 'Anomalies & AI', keywords: 'alerts outliers route deviations' },
+  { id: 'anomalies', label: 'Anomalies', section: 'Anomalies & AI', keywords: 'alerts outliers route deviations detection methodology markov anomaly score' },
   { id: 'eta', label: 'Dispatch ETA', section: 'Anomalies & AI', keywords: 'sla predictions delivery time' },
   { id: 'congestion', label: 'Congestion', section: 'Anomalies & AI', keywords: 'bottlenecks traffic dwell zones' },
   { id: 'forecast-performance', label: 'Forecast Performance', section: 'Anomalies & AI', keywords: 'validation calibration accuracy drift reliability model card' },
-  { id: 'gateways', label: 'Gateways', section: 'Floor & Setup', keywords: 'antennas receivers ble hardware' },
+  { id: 'gateways', label: 'Gateways', section: 'Floor & Setup', keywords: 'antennas receivers ble hardware detection thresholds heartbeat timeout signal rssi' },
   { id: 'gateway-api', label: 'Gateway API', section: 'Floor & Setup', keywords: 'endpoints webhook ingest packets' },
   { id: 'assets', label: 'Assets', section: 'Floor & Setup', keywords: 'carts pallets equipment inventory' },
   { id: 'beacons', label: 'BLE Beacons', section: 'Floor & Setup', keywords: 'tags mac battery sensors' },
@@ -74,8 +74,8 @@ const SEARCH_PAGES: SearchPageEntry[] = [
   { id: 'workflows', label: 'Workflows', section: 'Floor & Setup', keywords: 'routes rules dwell thresholds' },
   { id: 'events', label: 'Event History', section: 'Records & Admin', keywords: 'movements transitions log' },
   { id: 'explorer', label: 'Data Explorer', section: 'Records & Admin', keywords: 'raw telemetry packets rssi imu' },
-  { id: 'notifications', label: 'Active Alerts', section: 'Records & Admin', keywords: 'warnings offline queue' },
-  { id: 'reports', label: 'Reports', section: 'Records & Admin', keywords: 'export csv pdf analytics' },
+  { id: 'notifications', label: 'Active Alerts', section: 'Records & Admin', keywords: 'warnings offline queue critical battery low battery notifications' },
+  { id: 'reports', label: 'Reports', section: 'Records & Admin', keywords: 'export csv pdf analytics report charts graphs' },
   { id: 'settings', label: 'Settings', section: 'Records & Admin', keywords: 'account preferences simulator config' },
 ];
 
@@ -101,13 +101,21 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
+  const [searchHighlightIdx, setSearchHighlightIdx] = useState(0);
   const searchRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const accountMenuRef = useRef<HTMLDivElement>(null);
   const mobileMenu = useRef<HTMLButtonElement>(null);
   const drawerClose = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setSearchOpen(true);
+        searchInputRef.current?.focus();
+        return;
+      }
       if (event.key === 'Escape') {
         if (searchOpen) setSearchOpen(false);
         if (accountMenuOpen) setAccountMenuOpen(false);
@@ -162,7 +170,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
         }
       : badgeStatus === 'SIMULATED'
       ? {
-          wrap: 'bg-[#FFF1E6] border-[#FED7AA] text-[#9A3412]',
+          wrap: 'bg-[#EBF6FB] border-[#B6DFEF] text-[#09415B]',
           Icon: FlaskConical,
         }
       : badgeStatus === 'OFFLINE'
@@ -183,6 +191,8 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     .slice(0, 2)
     .toUpperCase();
 
+  const currentSection = SEARCH_PAGES.find((item) => item.id === activePage);
+
   const navigateTo = (id: NavPageId) => {
     setActivePage(id);
     setMobileNavOpen(false);
@@ -202,11 +212,13 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             onClick={() => navigateTo('overview')}
             aria-label="BLE Analytics home"
             title="BLE Analytics"
-            className="flex items-center gap-2.5 min-w-0 text-left rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+            className="flex items-center gap-2.5 min-w-0 text-left rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0D597C]"
           >
-            <div className="w-9 h-9 rounded-lg bg-[var(--brand-violet)] text-white flex items-center justify-center shrink-0 font-bold text-xs shadow-xs">
-              BLE
-            </div>
+            <img
+              src="/gaotek-logo.webp"
+              alt="GAO Tek"
+              className="w-9 h-9 object-contain shrink-0 drop-shadow-xs"
+            />
             {!isCompact && (
               <span className="font-display font-bold text-base text-slate-900 truncate">
                 BLE Analytics
@@ -223,7 +235,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                   mobileMenu.current?.focus();
                 } else setCollapsed(true);
               }}
-              className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-[#F4F6FA] transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+              className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-[#F4F6FA] transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0D597C]"
               aria-label={mobileNavOpen ? 'Close navigation menu' : 'Collapse sidebar'}
               title={mobileNavOpen ? 'Close menu' : 'Collapse sidebar'}
             >
@@ -238,7 +250,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             <button
               type="button"
               onClick={() => setCollapsed(false)}
-              className="w-full flex items-center justify-center py-2 mb-1 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-[#F4F6FA] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+              className="w-full flex items-center justify-center py-2 mb-1 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-[#F4F6FA] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0D597C]"
               aria-label="Expand sidebar"
               title="Expand sidebar"
             >
@@ -261,16 +273,21 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                   aria-current={isActive ? 'page' : undefined}
                   aria-label={isCompact ? item.label : undefined}
                   title={isCompact ? item.label : undefined}
-                  className={`w-full flex items-center justify-between gap-2.5 px-3.5 py-2 rounded-lg text-sm transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C] ${
+                  className={`w-full flex items-center justify-between gap-2.5 px-3.5 py-2 rounded-lg text-sm transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C] ${
                     isActive
-                      ? 'bg-[#FFF1E6] text-[#9A3412] font-semibold ring-1 ring-inset ring-[#FED7AA]'
+                      ? 'bg-[#EBF6FB] text-[#09415B] font-semibold ring-1 ring-inset ring-[#B6DFEF]'
                       : 'text-slate-700 font-medium hover:text-slate-900 hover:bg-[#F4F6FA]'
                   }`}
                 >
                   <span className="flex items-center gap-3 min-w-0">
-                    <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-[#C2410C]' : 'text-slate-600'}`} />
+                    <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-[#0D597C]' : 'text-slate-600'}`} />
                     {!isCompact && <span className="truncate">{item.label}</span>}
                   </span>
+                  {!isCompact && item.id === 'events' && openAlertsCount > 0 && (
+                    <span className="rounded-full bg-red-700 px-1.5 py-0.5 text-[10px] font-mono font-bold text-white">
+                      {openAlertsCount}
+                    </span>
+                  )}
                 </button>
               </React.Fragment>
             );
@@ -285,7 +302,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           onClick={logout}
           aria-label="Sign out"
           title="Sign out"
-          className="w-full flex items-center justify-center sm:justify-start gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-medium text-slate-700 hover:text-slate-900 hover:bg-[#F4F6FA] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+          className="w-full flex items-center justify-center sm:justify-start gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-medium text-slate-700 hover:text-slate-900 hover:bg-[#F4F6FA] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
         >
           <LogOut className="w-4 h-4 shrink-0" />
           {!isCompact && <span>Sign out</span>}
@@ -296,7 +313,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
 
   return (
     <div className="min-h-screen flex flex-col bg-[var(--canvas-lavender)] text-slate-900 relative overflow-x-clip">
-      <a href="#warehouse-content" className="sr-only focus:not-sr-only focus:absolute focus:left-3 focus:top-3 focus:z-50 focus:rounded-lg focus:bg-white focus:px-4 focus:py-2 focus:font-semibold focus:text-orange-950">Skip to main content</a>
+      <a href="#warehouse-content" className="sr-only focus:not-sr-only focus:absolute focus:left-3 focus:top-3 focus:z-50 focus:rounded-lg focus:bg-white focus:px-4 focus:py-2 focus:font-semibold focus:text-[#0A4662]">Skip to main content</a>
       {/* Persistent Watermark when SIMULATED / DEMO mode is active */}
       {(dataMode === 'DEMO' || badgeStatus === 'SIMULATED') && (
         <>
@@ -362,7 +379,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                 aria-controls={mobileNavOpen ? 'mobile-navigation' : undefined}
                 onClick={() => setMobileNavOpen(true)}
                 aria-label="Open navigation menu"
-                className="md:hidden inline-flex items-center justify-center w-9 h-9 rounded-xl border border-[#E1E6EF] bg-white text-slate-700 hover:bg-[#F6F7FB] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+                className="md:hidden inline-flex items-center justify-center w-9 h-9 rounded-xl border border-[#E1E6EF] bg-white text-slate-700 hover:bg-[#F6F7FB] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0D597C]"
               >
                 <Menu className="w-4 h-4" />
               </button>
@@ -372,26 +389,42 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                   aria-hidden="true"
                 />
                 <input
+                  ref={searchInputRef}
                   type="text"
                   role="searchbox"
                   value={searchQuery}
                   onFocus={() => setSearchOpen(true)}
                   onChange={(e) => {
                     setSearchQuery(e.target.value);
+                    setSearchHighlightIdx(0);
                     setSearchOpen(true);
                   }}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter' && filteredPages.length > 0) {
+                    if (e.key === 'ArrowDown' && filteredPages.length > 0) {
                       e.preventDefault();
-                      navigateTo(filteredPages[0].id);
+                      setSearchOpen(true);
+                      setSearchHighlightIdx((idx) => (idx + 1) % filteredPages.length);
+                    } else if (e.key === 'ArrowUp' && filteredPages.length > 0) {
+                      e.preventDefault();
+                      setSearchOpen(true);
+                      setSearchHighlightIdx((idx) => (idx - 1 + filteredPages.length) % filteredPages.length);
+                    } else if (e.key === 'Enter' && filteredPages.length > 0) {
+                      e.preventDefault();
+                      const chosen = filteredPages[Math.min(searchHighlightIdx, filteredPages.length - 1)] ?? filteredPages[0];
+                      navigateTo(chosen.id);
                       setSearchQuery('');
                       setSearchOpen(false);
                     }
                   }}
-                  placeholder="Search pages, gateways, assets..."
+                  placeholder="Find a workspace page… (Ctrl+K)"
                   aria-label="Search workspace"
-                  className="w-full pl-8 pr-7 py-1.5 text-xs text-slate-900 placeholder:text-slate-600 bg-[#F4F6FA] border border-[#E1E6EF] rounded-xl focus:bg-white focus:border-[#C2410C] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C] transition-colors"
+                  className="w-full pl-8 pr-14 py-1.5 text-xs text-slate-900 placeholder:text-slate-600 bg-[#F4F6FA] border border-[#E1E6EF] rounded-xl focus:bg-white focus:border-[#0D597C] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C] transition-colors"
                 />
+                {!searchQuery && (
+                  <kbd className="pointer-events-none hidden sm:inline-flex items-center rounded border border-slate-300 bg-white px-1.5 py-0.5 font-mono text-[10px] text-slate-500 absolute right-2 top-1/2 -translate-y-1/2">
+                    Ctrl+K
+                  </kbd>
+                )}
                 {searchQuery && (
                   <button
                     type="button"
@@ -400,7 +433,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                       setSearchOpen(true);
                     }}
                     aria-label="Clear search"
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-600 hover:text-slate-900 p-0.5 rounded focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#C2410C]"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-600 hover:text-slate-900 p-0.5 rounded focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#0D597C]"
                   >
                     <X className="w-3 h-3" aria-hidden="true" />
                   </button>
@@ -415,20 +448,21 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                     {filteredPages.length === 0 ? (
                       <div className="px-3 py-2 text-xs text-slate-600">No matching views found.</div>
                     ) : (
-                      filteredPages.map((item) => (
+                      filteredPages.map((item, idx) => (
                         <button
                           key={item.id}
                           type="button"
                           role="option"
-                          aria-selected={activePage === item.id}
+                          aria-selected={activePage === item.id || idx === searchHighlightIdx}
+                          onMouseEnter={() => setSearchHighlightIdx(idx)}
                           onClick={() => {
                             navigateTo(item.id);
                             setSearchQuery('');
                             setSearchOpen(false);
                           }}
-                          className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#C2410C] ${
-                            activePage === item.id
-                              ? 'bg-[#FFF1E6] text-[#9A3412] font-semibold'
+                          className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#0D597C] ${
+                            activePage === item.id || idx === searchHighlightIdx
+                              ? 'bg-[#EBF6FB] text-[#09415B] font-semibold'
                               : 'text-slate-800 hover:bg-[#F4F6FA] hover:text-slate-950'
                           }`}
                         >
@@ -449,7 +483,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                 onClick={() => setActivePage('gateways')}
                 title={`${activeSystemStatus?.reason || 'Checking telemetry status'} · ${lastDataLabel}`}
                 aria-label={`System telemetry status: ${badgeStatus}. ${activeSystemStatus?.reason || ''}`}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-xl border whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C] ${badgeStyle.wrap}`}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-xl border whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C] ${badgeStyle.wrap}`}
               >
                 <BadgeIcon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 <span>{badgeStatus}</span>
@@ -461,9 +495,9 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                   aria-label="Telemetry data mode"
                   value={dataMode}
                   onChange={(e) => requestModeSwitch(e.target.value === 'DEMO' ? 'DEMO' : 'LIVE')}
-                  className={`appearance-none pl-3 pr-7 py-1.5 text-xs font-semibold rounded-xl border transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C] ${
+                  className={`appearance-none pl-3 pr-7 py-1.5 text-xs font-semibold rounded-xl border transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C] ${
                     dataMode === 'DEMO'
-                      ? 'bg-[#FFF1E6] text-[#9A3412] border-[#FED7AA]'
+                      ? 'bg-[#EBF6FB] text-[#09415B] border-[#B6DFEF]'
                       : 'bg-white border-[#E1E6EF] text-slate-800 hover:bg-[#F6F7FB]'
                   }`}
                 >
@@ -480,7 +514,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                 aria-pressed={appearance === 'dark'}
                 aria-label={appearance === 'dark' ? 'Switch to light appearance' : 'Switch to dark appearance'}
                 title={appearance === 'dark' ? 'Switch to light appearance' : 'Switch to dark appearance'}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-xl border border-[#E1E6EF] bg-white hover:bg-[#F6F7FB] text-slate-800 transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-xl border border-[#E1E6EF] bg-white hover:bg-[#F6F7FB] text-slate-800 transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
               >
                 {appearance === 'dark' ? (
                   <Sun className="w-3.5 h-3.5 shrink-0 text-amber-600" aria-hidden="true" />
@@ -496,7 +530,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                   onClick={reconnectWs}
                   aria-label="Reconnect live update stream"
                   title="Live update stream disconnected — click to reconnect"
-                  className="inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1.5 rounded-xl border bg-red-50 border-red-300 text-red-800 hover:bg-red-100 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+                  className="inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1.5 rounded-xl border bg-red-50 border-red-300 text-red-800 hover:bg-red-100 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
                 >
                   <WifiOff className="w-3.5 h-3.5" aria-hidden="true" />
                   <span className="hidden sm:inline">Reconnect</span>
@@ -509,7 +543,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                 onClick={() => setActivePage('notifications')}
                 aria-label={`View active alerts (${openAlertsCount} open)`}
                 title="View active alerts"
-                className="relative inline-flex items-center justify-center w-9 h-9 rounded-xl border border-[#E1E6EF] bg-white hover:bg-[#F6F7FB] text-slate-800 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
+                className="relative inline-flex items-center justify-center w-9 h-9 rounded-xl border border-[#E1E6EF] bg-white hover:bg-[#F6F7FB] text-slate-800 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
               >
                 <Bell className="w-4 h-4" aria-hidden="true" />
                 {openAlertsCount > 0 && (
@@ -528,7 +562,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                   onClick={() => setAccountMenuOpen((o) => !o)}
                   aria-label={`Account menu for ${user?.full_name || 'Operator'}`}
                   title={user ? `${user.full_name} (${user.role_name})` : 'Account'}
-                  className="w-9 h-9 rounded-full bg-[#FFF1E6] text-[#9A3412] text-xs font-bold flex items-center justify-center ring-1 ring-[#FED7AA] hover:ring-[#C2410C] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C] transition-all shrink-0"
+                  className="w-9 h-9 rounded-full bg-[#EBF6FB] text-[#09415B] text-xs font-bold flex items-center justify-center ring-1 ring-[#B6DFEF] hover:ring-[#0D597C] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C] transition-all shrink-0"
                 >
                   {initials}
                 </button>
@@ -549,7 +583,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                         setAccountMenuOpen(false);
                         setShowAccountModal(true);
                       }}
-                      className="w-full text-left px-3 py-2 text-slate-800 hover:bg-[#F4F6FA] hover:text-slate-950 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#C2410C]"
+                      className="w-full text-left px-3 py-2 text-slate-800 hover:bg-[#F4F6FA] hover:text-slate-950 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#0D597C]"
                     >
                       Session details
                     </button>
@@ -560,7 +594,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                         setAccountMenuOpen(false);
                         navigateTo('settings');
                       }}
-                      className="w-full text-left px-3 py-2 text-slate-800 hover:bg-[#F4F6FA] hover:text-slate-950 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#C2410C]"
+                      className="w-full text-left px-3 py-2 text-slate-800 hover:bg-[#F4F6FA] hover:text-slate-950 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#0D597C]"
                     >
                       Settings
                     </button>
@@ -572,7 +606,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                         setAccountMenuOpen(false);
                         logout();
                       }}
-                      className="w-full text-left px-3 py-2 text-red-700 hover:bg-red-50 font-medium focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#C2410C]"
+                      className="w-full text-left px-3 py-2 text-red-700 hover:bg-red-50 font-medium focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#0D597C]"
                     >
                       Sign out
                     </button>
@@ -584,6 +618,13 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
 
           {/* Main Content Viewport */}
           <main id="warehouse-content" tabIndex={-1} className="mx-auto w-full max-w-[1540px] flex-1 min-w-0 space-y-5 px-3 py-5 sm:px-5 lg:px-7 lg:py-7">
+            {activePage !== 'overview' && currentSection && (
+              <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
+                <button type="button" onClick={() => navigateTo('overview')} className="font-medium hover:underline focus-visible:outline-2 focus-visible:outline-[#0D597C]">Dashboard</button>
+                <span aria-hidden="true">/</span>
+                <span aria-current="page" className="font-semibold text-slate-900 dark:text-slate-100">{currentSection.label}</span>
+              </nav>
+            )}
             {activePage !== 'overview' && dataMode === 'LIVE' && (badgeStatus === 'OFFLINE' || badgeStatus === 'DEGRADED') && systemStatus && (
               <div
                 className={`rounded-2xl border px-4 py-3 text-xs flex flex-wrap items-center justify-between gap-2 bg-white shadow-xs ${
@@ -601,7 +642,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                 <button
                   type="button"
                   onClick={() => setActivePage('gateways')}
-                  className="underline font-semibold hover:opacity-80 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C] rounded"
+                  className="underline font-semibold hover:opacity-80 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0D597C] rounded"
                 >
                   Check Gateways &amp; Antennas
                 </button>
@@ -633,7 +674,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                 @{user.username} · {user.email}
               </div>
               <div className="text-slate-700">
-                Role: <span className="font-semibold text-[#EA580C]">{user.role_name}</span>
+                Role: <span className="font-semibold text-[#0D597C]">{user.role_name}</span>
               </div>
               <div className="text-slate-500 pt-1">
                 Permissions: {user.permissions.join(', ')}

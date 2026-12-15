@@ -3,7 +3,7 @@ import { AlertCircle, ArrowRight, Eye, EyeOff, Pause, Play, Radio } from 'lucide
 import { apiFetch } from '../lib/api.js';
 import { useApp } from '../context/AppContext.js';
 
-const field = 'min-h-11 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm text-neutral-950 hover:border-orange-500 motion-safe:transition-colors focus:outline-2 focus:outline-offset-2 focus:outline-orange-700';
+const field = 'min-h-11 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm text-neutral-950 hover:border-[#33A7D2] motion-safe:transition-colors focus:outline-2 focus:outline-offset-2 focus:outline-[#0D597C]';
 const label = 'mb-1.5 block text-sm font-medium text-neutral-800';
 
 type FilmPoint = [number, number];
@@ -49,7 +49,7 @@ function paintWarehouse(context: CanvasRenderingContext2D, time: number) {
   const zones = [
     { x: 14, w: 156, label: 'RECEIVING', color: '#e6e6e6' },
     { x: 182, w: 333, label: 'STORAGE', color: '#f5f5f5' },
-    { x: 527, w: 165, label: 'DISPATCH', color: '#ffac71' },
+    { x: 527, w: 165, label: 'DISPATCH', color: '#33a7d2' },
   ];
 
   cuboid(0, 0, -14, 706, 474, 14, ['#1c1c1c', '#111111', '#161616'], '#595959');
@@ -68,14 +68,14 @@ function paintWarehouse(context: CanvasRenderingContext2D, time: number) {
 
   const route = warehouseRoute.map(([x, y]) => point(x, y, 1));
   context.setLineDash([5, 7]);
-  trace([...route, route[0]], '#f7a061a0', 2);
+  trace([...route, route[0]], '#33a7d2a0', 2);
   context.setLineDash([]);
 
   const rack = (x: number, y: number) => {
     for (const z of [5, 35, 65]) {
       cuboid(x, y, z, 93, 43, 2, ['#c3c3c3', '#666666', '#454545']);
       for (let slot = 0; slot < 3; slot += 1) {
-        const colors: [string, string, string] = slot === 1 ? ['#e3a275', '#aa613c', '#79432d'] : ['#dedede', '#858585', '#4c4c4c'];
+        const colors: [string, string, string] = slot === 1 ? ['#7cc5e3', '#3488ac', '#0d597c'] : ['#dedede', '#858585', '#4c4c4c'];
         cuboid(x + 6 + slot * 28, y + 5, z + 2, 21, 30, 20, colors, '#232323');
       }
     }
@@ -112,25 +112,25 @@ function paintWarehouse(context: CanvasRenderingContext2D, time: number) {
   carts.forEach(([x, y]) => {
     const [cx, cy] = point(x + 13, y + 9, 4);
     const glow = context.createRadialGradient(cx, cy, 1, cx, cy, 52);
-    glow.addColorStop(0, '#ff782995');
-    glow.addColorStop(1, '#ff782900');
+    glow.addColorStop(0, '#33a7d295');
+    glow.addColorStop(1, '#33a7d200');
     context.fillStyle = glow;
     context.fillRect(cx - 52, cy - 52, 104, 104);
-    cuboid(x, y, 2, 30, 21, 13, ['#ffc18a', '#ed7b33', '#ac4d1d'], '#ffcca0');
-    cuboid(x + 4, y + 4, 15, 18, 13, 10, ['#ffe3b9', '#ce9a67', '#99643e']);
+    cuboid(x, y, 2, 30, 21, 13, ['#7cc5e3', '#33a7d2', '#0d597c'], '#b6dfef');
+    cuboid(x + 4, y + 4, 15, 18, 13, 10, ['#dcf0f9', '#5aa7c9', '#1e6e92']);
   });
   for (const [index, x] of [81, 363, 598].entries()) {
-    trace([point(x, 347), point(x, 347, 51)], '#fbc28d', 2);
+    trace([point(x, 347), point(x, 347, 51)], '#4dc0eb', 2);
     const [cx, cy] = point(x, 347, 51);
     const amount = (time / 1800 + index * 0.29) % 1;
     context.beginPath();
     context.ellipse(cx, cy, 9 + amount * 32, 4 + amount * 16, 0, 0, 2 * Math.PI);
     context.lineWidth = 1.5;
-    context.strokeStyle = 'rgba(255, 162, 91,' + (1 - amount) * 0.78 + ')';
+    context.strokeStyle = 'rgba(51, 167, 210,' + (1 - amount) * 0.78 + ')';
     context.stroke();
     context.beginPath();
     context.arc(cx, cy, 3, 0, 2 * Math.PI);
-    context.fillStyle = '#ffd3a4';
+    context.fillStyle = '#b6dfef';
     context.fill();
   }
 }
@@ -322,7 +322,10 @@ export const LoginPage: React.FC = () => {
       <WarehouseFilm />
       <div className="relative z-20 flex items-center justify-center bg-[#fafafa] px-4 py-6 md:min-h-screen md:w-[43%] md:min-w-[358px] md:bg-transparent md:px-6 md:py-9 lg:px-10">
         <section className="w-full max-w-[420px] rounded-2xl border border-neutral-200 bg-white p-6 shadow-xl shadow-neutral-950/15 sm:p-8 md:motion-safe:transition-shadow md:hover:shadow-orange-950/20" aria-labelledby="sign-in-title">
-          <h1 id="sign-in-title" className="mb-5 text-2xl font-bold tracking-tight">{title}</h1>
+          <div className="mb-5 flex items-center gap-2.5">
+            <img src="/gaotek-logo.webp" alt="GAO Tek" className="h-8 w-8 object-contain shrink-0" />
+            <h1 id="sign-in-title" className="text-2xl font-bold tracking-tight">{title}</h1>
+          </div>
           {initialSetup && <p className="mb-4 text-sm text-neutral-600">Create the first administrator once for this installation.</p>}
           <form method="post" action={initialSetup ? '/api/auth/setup' : creating ? '/api/auth/register' : '/api/auth/login'} onSubmit={submit} className="space-y-4">
             <div>
@@ -355,10 +358,10 @@ export const LoginPage: React.FC = () => {
               </div>
             </div>
             <label className="flex min-h-8 items-center gap-2.5 text-sm text-neutral-700">
-              <input type="checkbox" checked={rememberMe} onChange={event => setRememberMe(event.target.checked)} className="size-4 accent-orange-700" />
+              <input type="checkbox" checked={rememberMe} onChange={event => setRememberMe(event.target.checked)} className="size-4 accent-[#0D597C]" />
               Keep me signed in on this browser
             </label>
-            {error && <p role="alert" className="flex items-start gap-2 rounded-lg border border-orange-200 bg-orange-50 p-3 text-sm text-orange-900">
+            {error && <p role="alert" className="flex items-start gap-2 rounded-lg border border-[#B6DFEF] bg-[#EBF6FB] p-3 text-sm text-[#09415B]">
               <AlertCircle size={17} className="mt-0.5 shrink-0" aria-hidden="true" />{error}
             </p>}
             <button type="submit" disabled={submitting || checking} className="group flex min-h-12 w-full items-center justify-center gap-2 rounded-lg bg-orange-700 px-3 font-semibold text-white hover:bg-orange-800 hover:shadow-lg hover:shadow-orange-700/25 motion-safe:transition-all motion-safe:enabled:hover:-translate-y-0.5 motion-safe:enabled:active:translate-y-0 disabled:opacity-60">

@@ -64,7 +64,7 @@ export const EtaPage: React.FC = () => {
           <button
             type="button"
             onClick={() => openSettingsTab('ai')}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#C2410C] bg-[#FFF1E6] hover:bg-[#FFEDD5] border border-[#FED7AA] rounded-xl transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#0D597C] bg-[#EBF6FB] hover:bg-[#DCF0F9] border border-[#B6DFEF] rounded-xl transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0D597C]"
           >
             <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Configure Dispatch ETA</span>
@@ -93,7 +93,7 @@ export const EtaPage: React.FC = () => {
             <button
               type="button"
               onClick={() => openSettingsTab('ai')}
-              className="px-3 py-1.5 font-semibold bg-[#EA580C] hover:bg-[#C2410C] text-white rounded-lg shrink-0"
+              className="px-3 py-1.5 font-semibold bg-[#0D597C] hover:bg-[#0D597C] text-white rounded-lg shrink-0"
             >
               Enable in Settings
             </button>
@@ -113,7 +113,7 @@ export const EtaPage: React.FC = () => {
           <button
             type="button"
             onClick={() => setActivePage('live-tracking')}
-            className="px-3 py-1.5 font-semibold bg-[#EA580C] hover:bg-[#C2410C] text-white rounded-lg shrink-0"
+            className="px-3 py-1.5 font-semibold bg-[#0D597C] hover:bg-[#0D597C] text-white rounded-lg shrink-0"
           >
             Map Gateways &amp; Bind Assets
           </button>
@@ -121,8 +121,8 @@ export const EtaPage: React.FC = () => {
       )}
 
       {anyBaseline && (
-        <div className="bg-white border border-[#FED7AA] rounded-xl p-3.5 flex items-start gap-2.5 text-xs text-slate-700">
-          <Info className="w-4 h-4 text-[#EA580C] shrink-0 mt-0.5" aria-hidden="true" />
+        <div className="bg-white border border-[#B6DFEF] rounded-xl p-3.5 flex items-start gap-2.5 text-xs text-slate-700">
+          <Info className="w-4 h-4 text-[#0D597C] shrink-0 mt-0.5" aria-hidden="true" />
           <span>
             <strong className="text-slate-900">Baseline Estimate Notice:</strong>{' '}
             {completedCycles} completed trips to Dispatch in this data mode. A full history-based estimate needs{' '}
@@ -168,8 +168,8 @@ export const EtaPage: React.FC = () => {
                   {predictions.map((p) => {
                     const insufficient = Boolean(p.is_data_insufficient) || p.predicted_dispatch_sec < 0;
                     return (
-                      <tr key={p.asset_id} className="hover:bg-[#FFF7ED]">
-                        <td className="py-3 px-4 font-mono font-bold text-[#C2410C]">{p.asset_id}</td>
+                      <tr key={p.asset_id} className="hover:bg-[#EBF6FB]">
+                        <td className="py-3 px-4 font-mono font-bold text-[#0D597C]">{p.asset_id}</td>
                         <td className="py-3 px-3 font-medium text-slate-900">
                           {p.current_zone_name || 'Unmapped / Unknown'}
                         </td>

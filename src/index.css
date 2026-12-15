@@ -7,11 +7,13 @@
     --font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
 
-    /* Warehouse analytics light appearance tokens (default) */
-    --brand-violet: #c2410c;
-    --brand-violet-hover: #9a3412;
-    --brand-violet-soft: #fff1e6;
-    --focus-ring: #c2410c;
+    /* Warehouse analytics light appearance tokens (GAO Tek logo palette) */
+    --brand-violet: #0d597c;
+    --brand-violet-hover: #09415b;
+    --brand-violet-soft: #ebf6fb;
+    --brand-mid: #3488ac;
+    --brand-cyan: #33a7d2;
+    --focus-ring: #0d597c;
     --canvas-lavender: #f4f6fa;
     --navigation-surface: #ffffff;
     --surface-panel: #ffffff;
@@ -20,10 +22,10 @@
     --text-primary: #0f172a;
     --text-secondary: #334155;
     --text-muted: #475569;
-    --panel-shadow: 0 1px 2px rgb(20 27 46 / 5%), 0 2px 8px rgb(20 27 46 / 3%);
+    --panel-shadow: 0 1px 2px rgb(13 89 124 / 6%), 0 2px 8px rgb(20 27 46 / 4%);
     --surface-charcoal: #232328;
     --pastel-mint: #a6f7e2;
-    --pastel-lavender: #fed7aa;
+    --pastel-lavender: #b6dfef;
     --pastel-gold: #ffe5a5;
     --pastel-lime: #c8f98f;
     --pastel-sky: #9ed5fa;
@@ -31,10 +33,12 @@
   }
 
   html.dark {
-    --brand-violet: #c2410c;
-    --brand-violet-hover: #9a3412;
-    --brand-violet-soft: #2a1a10;
-    --focus-ring: #fb923c;
+    --brand-violet: #0d597c;
+    --brand-violet-hover: #09415b;
+    --brand-violet-soft: #0d2535;
+    --brand-mid: #3488ac;
+    --brand-cyan: #33a7d2;
+    --focus-ring: #4dc0eb;
     --canvas-lavender: #0b1120;
     --navigation-surface: #111827;
     --surface-panel: #131c2e;
@@ -64,8 +68,8 @@
     outline-offset: 2px;
   }
 
-  ::selection { background: #fed7aa; color: #7c2d12; }
-  html.dark ::selection { background: #9a3412; color: #fff7ed; }
+  ::selection { background: #b6dfef; color: #0a4662; }
+  html.dark ::selection { background: #0d597c; color: #ebf6fb; }
 
   code, pre, .font-mono {
     font-family: var(--font-mono);
@@ -144,25 +148,26 @@ html.dark ::-webkit-scrollbar-thumb:hover {
     background-color: #2f405f;
   }
 
-  /* Warm orange tints in dark mode */
-  html.dark .bg-\[\#FFF7ED\],
-  html.dark .bg-\[\#FFF1E6\],
-  html.dark .bg-orange-50,
-  html.dark .bg-orange-100 {
-    background-color: #2a1a10;
+  /* GAO Tek blue tints in dark mode */
+  html.dark .bg-\[\#EBF6FB\],
+  html.dark .bg-\[\#DCF0F9\],
+  html.dark .bg-sky-50,
+  html.dark .bg-sky-100 {
+    background-color: #0d2535;
   }
-  html.dark .hover\:bg-\[\#FFF7ED\]:hover,
-  html.dark .hover\:bg-\[\#FFF1E6\]:hover,
-  html.dark .hover\:bg-\[\#FFEDD5\]:hover {
-    background-color: #3a2314;
+  html.dark .hover\:bg-\[\#EBF6FB\]:hover,
+  html.dark .hover\:bg-\[\#DCF0F9\]:hover,
+  html.dark .hover\:bg-sky-50:hover {
+    background-color: #123349;
   }
-  html.dark .border-\[\#FED7AA\],
-  html.dark .border-\[\#FDBA74\] {
-    border-color: #9a3412;
+  html.dark .border-\[\#B6DFEF\],
+  html.dark .border-\[\#7CC5E3\],
+  html.dark .border-\[\#33A7D2\] {
+    border-color: #1a5c7d;
   }
-  html.dark .ring-\[\#FED7AA\],
-  html.dark .ring-\[\#FDBA74\] {
-    --tw-ring-color: #9a3412;
+  html.dark .ring-\[\#B6DFEF\],
+  html.dark .ring-\[\#7CC5E3\] {
+    --tw-ring-color: #1a5c7d;
   }
 
   /* Neutral borders and dividers */
@@ -172,27 +177,28 @@ html.dark ::-webkit-scrollbar-thumb:hover {
   html.dark .border-\[\#E1E6EF\],
   html.dark .border-\[\#F1F4F9\],
   html.dark .border-\[\#F3F0FC\],
-  html.dark .border-\[\#F3E8DD\] {
+  html.dark .border-\[\#DCEAF2\] {
     border-color: var(--line-soft);
   }
   html.dark .divide-slate-100 > :not(:last-child),
   html.dark .divide-slate-200 > :not(:last-child),
   html.dark .divide-\[\#E1E6EF\] > :not(:last-child),
   html.dark .divide-\[\#F3F0FC\] > :not(:last-child),
-  html.dark .divide-\[\#F3E8DD\] > :not(:last-child) {
+  html.dark .divide-\[\#DCEAF2\] > :not(:last-child) {
     border-color: var(--line-soft);
   }
 
   /* Ordinary & muted text tokens (all >= 7.5:1 on #131C2E and >= 6.5:1 on #1C273D) */
   html.dark .text-slate-950,
   html.dark .text-slate-900,
-  html.dark .text-orange-950,
-  html.dark .text-orange-900 {
+  html.dark .text-\[\#0A4662\],
+  html.dark .text-sky-950,
+  html.dark .text-sky-900 {
     color: var(--text-primary);
   }
   html.dark .text-slate-800,
   html.dark .text-slate-700,
-  html.dark .text-orange-800 {
+  html.dark .text-sky-800 {
     color: var(--text-secondary);
   }
   html.dark .text-slate-600,
@@ -203,20 +209,21 @@ html.dark ::-webkit-scrollbar-thumb:hover {
   html.dark .hover\:text-slate-900:hover,
   html.dark .hover\:text-slate-950:hover,
   html.dark .hover\:text-slate-700:hover,
-  html.dark .group:hover .group-hover\:text-orange-900 {
+  html.dark .group:hover .group-hover\:text-\[\#0A4662\] {
     color: #ffffff;
   }
 
-  /* Brand orange accent text in dark mode (orange-400 #FB923C => ~6.9:1 on #131C2E) */
-  html.dark .text-\[\#EA580C\],
-  html.dark .text-\[\#C2410C\],
-  html.dark .text-\[\#9A3412\] {
-    color: #fb923c;
+  /* Brand GAO Tek cyan accent text in dark mode (#4DC0EB => 8.15:1 on #131C2E) */
+  html.dark .text-\[\#0D597C\],
+  html.dark .text-\[\#09415B\],
+  html.dark .text-\[\#3488AC\],
+  html.dark .text-\[\#33A7D2\] {
+    color: #4dc0eb;
   }
-  html.dark .hover\:text-\[\#9A3412\]:hover,
-  html.dark .hover\:text-\[\#EA580C\]:hover,
-  html.dark .group:hover .group-hover\:text-\[\#EA580C\] {
-    color: #fdba74;
+  html.dark .hover\:text-\[\#09415B\]:hover,
+  html.dark .hover\:text-\[\#0D597C\]:hover,
+  html.dark .group:hover .group-hover\:text-\[\#0D597C\] {
+    color: #7dd3fc;
   }
 
   /* Semantic status surfaces & text in dark mode (explicit text + icon contrast >= 8:1) */

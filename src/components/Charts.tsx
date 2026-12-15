@@ -27,7 +27,7 @@ export const InteractiveBarChart: React.FC<{
 
   return (
     <div className="relative select-none" style={{ height }}>
-      <div className="flex items-end justify-around gap-3 h-[calc(100%-28px)] pt-4 pb-1 border-b border-[#F3E8DD]">
+      <div className="flex items-end justify-around gap-3 h-[calc(100%-28px)] pt-4 pb-1 border-b border-[#DCEAF2]">
         {data.map((item, idx) => {
           const pct = Math.max(6, Math.round((item.value / maxVal) * 100));
           const secPct = item.secondaryValue ? Math.max(6, Math.round((item.secondaryValue / maxVal) * 100)) : 0;
@@ -39,14 +39,14 @@ export const InteractiveBarChart: React.FC<{
               className="relative flex-1 flex items-end justify-center gap-1.5 h-full max-w-[90px] cursor-pointer"
             >
               {hoveredIdx === idx && (
-                <div className="absolute -top-2 left-1/2 -translate-x-1/2 -translate-y-full z-20 bg-[#EA580C] text-white text-xs rounded-lg px-2.5 py-1.5 whitespace-nowrap shadow-md pointer-events-none">
+                <div className="absolute -top-2 left-1/2 -translate-x-1/2 -translate-y-full z-20 bg-[#0D597C] text-white text-xs rounded-lg px-2.5 py-1.5 whitespace-nowrap shadow-md pointer-events-none">
                   <div className="font-medium">{item.label}</div>
                   <div className="font-mono tabular-nums text-white/95">
                     {primaryLabel}: {item.value}
                     {unit}
                   </div>
                   {item.secondaryValue !== undefined && (
-                    <div className="font-mono tabular-nums text-orange-100">
+                    <div className="font-mono tabular-nums text-[#EBF6FB]">
                       {secondaryLabel}: {item.secondaryValue}
                       {unit}
                     </div>
@@ -57,13 +57,13 @@ export const InteractiveBarChart: React.FC<{
                 className="w-7 rounded-t-lg transition-all duration-200"
                 style={{
                   height: `${pct}%`,
-                  backgroundColor: item.color || '#EA580C',
+                  backgroundColor: item.color || '#0D597C',
                   opacity: hoveredIdx === idx ? 1 : 0.9,
                 }}
               />
               {item.secondaryValue !== undefined && (
                 <div
-                  className="w-4 rounded-t-md bg-[#FFF1E6] border border-[#FED7AA] transition-all duration-200"
+                  className="w-4 rounded-t-md bg-[#EBF6FB] border border-[#B6DFEF] transition-all duration-200"
                   style={{ height: `${secPct}%` }}
                 />
               )}
@@ -93,7 +93,7 @@ export const SmoothAreaChart: React.FC<{
   unit?: string;
   height?: number;
   strokeColor?: string;
-}> = ({ data, unit = '%', height = 190, strokeColor = '#EA580C' }) => {
+}> = ({ data, unit = '%', height = 190, strokeColor = '#0D597C' }) => {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
 
   if (data.length === 0) {
@@ -145,7 +145,7 @@ export const SmoothAreaChart: React.FC<{
             y1={H * frac}
             x2={W - padX}
             y2={H * frac}
-            stroke="#F3E8DD"
+            stroke="#DCEAF2"
             strokeWidth="1"
           />
         ))}
@@ -165,7 +165,7 @@ export const SmoothAreaChart: React.FC<{
               y1={padY}
               x2={active.x}
               y2={H}
-              stroke="#FDBA74"
+              stroke="#7CC5E3"
               strokeDasharray="3 3"
               strokeWidth="1.25"
             />
@@ -189,12 +189,12 @@ export const SmoothAreaChart: React.FC<{
 
       {active && (
         <div
-          className="absolute top-2 pointer-events-none bg-[#EA580C] text-white rounded-lg px-2.5 py-1 text-[11px] shadow-md transition-all"
+          className="absolute top-2 pointer-events-none bg-[#0D597C] text-white rounded-lg px-2.5 py-1 text-[11px] shadow-md transition-all"
           style={{
             left: `clamp(8px, calc(${(active.x / W) * 100}% - 44px), calc(100% - 140px))`,
           }}
         >
-          <div className="text-[10px] text-orange-100 truncate max-w-[125px]">{active.label}</div>
+          <div className="text-[10px] text-[#EBF6FB] truncate max-w-[125px]">{active.label}</div>
           <div className="font-mono font-semibold tabular-nums">
             {active.value}
             {unit}
@@ -211,7 +211,7 @@ export const SmoothAreaChart: React.FC<{
   );
 };
 
-export const SparkLine: React.FC<{ values: number[]; color?: string }> = ({ values, color = '#EA580C' }) => {
+export const SparkLine: React.FC<{ values: number[]; color?: string }> = ({ values, color = '#0D597C' }) => {
   if (values.length < 2) return null;
   const min = Math.min(...values);
   const max = Math.max(...values);
@@ -245,7 +245,7 @@ export const HorizontalProgressBar: React.FC<{
       ? 'bg-amber-500'
       : tone === 'red'
       ? 'bg-red-600'
-      : 'bg-[#EA580C]';
+      : 'bg-[#0D597C]';
 
   return (
     <div className="space-y-1">
@@ -253,7 +253,7 @@ export const HorizontalProgressBar: React.FC<{
         <span className="font-medium text-slate-700 truncate">{label}</span>
         <span className="font-mono tabular-nums text-slate-600 shrink-0">{rightText}</span>
       </div>
-      <div className="h-2 w-full bg-[#FFF1E6] rounded-full overflow-hidden">
+      <div className="h-2 w-full bg-[#EBF6FB] rounded-full overflow-hidden">
         <div className={`h-full rounded-full transition-all duration-300 ${colorClass}`} style={{ width: `${pct}%` }} />
       </div>
     </div>

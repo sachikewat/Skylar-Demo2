@@ -3,6 +3,7 @@ import path from 'path';
 import Database from 'better-sqlite3';
 import { PostgresDatabase } from './postgres.ts';
 import { hashPassword, isProductionRuntime, verifyPassword } from './crypto.ts';
+import { BATTERY_CRITICAL_PERCENT, BATTERY_LOW_PERCENT, GATEWAY_OFFLINE_DEFAULT_SEC, GATEWAY_STALE_DEFAULT_SEC, WORKFLOW_ANOMALY_DEFAULT_SCORE } from '../lib/telemetryThresholds.ts';
 import type { DataMode } from '../types/index.ts';
 
 function resolveDataDir(): { dataDir: string; dbPath: string; existedBeforeBoot: boolean } {
@@ -1500,10 +1501,10 @@ function seedModelsAndSettings() {
     ['warehouse.location', 'Dock Sector B, Bay 12', 'Warehouse'],
     ['data.retentionDays', 90, 'Data'],
     ['data.dedupWindowMs', 500, 'Data'],
-    ['data.staleThresholdSec', 30, 'Data'],
-    ['data.gatewayOfflineSec', 45, 'Data'],
+    ['data.staleThresholdSec', GATEWAY_STALE_DEFAULT_SEC, 'Data'],
+    ['data.gatewayOfflineSec', GATEWAY_OFFLINE_DEFAULT_SEC, 'Data'],
     ['ai.anomalyDetectionEnabled', true, 'AI'],
-    ['ai.anomalyThreshold', 60, 'AI'],
+    ['ai.anomalyThreshold', WORKFLOW_ANOMALY_DEFAULT_SCORE, 'AI'],
     ['ai.dwellThresholdMultiplier', 1.25, 'AI'],
     ['ai.etaPredictionEnabled', true, 'AI'],
     ['ai.etaMinCompletedCycles', 20, 'AI'],
@@ -1520,6 +1521,8 @@ function seedModelsAndSettings() {
     ['ai.rulesBaselineEnabled', true, 'AI'],
     ['alerts.cooldownSec', 60, 'Alerts'],
     ['alerts.groupingEnabled', true, 'Alerts'],
+    ['alerts.criticalBatteryPercent', BATTERY_CRITICAL_PERCENT, 'Alerts'],
+    ['alerts.lowBatteryPercent', BATTERY_LOW_PERCENT, 'Alerts'],
   ];
   for (const [k, v, cat] of defaults) {
     insertSetting.run(k, JSON.stringify(v), cat, now);

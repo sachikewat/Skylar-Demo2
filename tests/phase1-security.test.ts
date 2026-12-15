@@ -59,6 +59,7 @@ function runExpectStartupFailure(envOverrides: Record<string, string | undefined
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       NODE_ENV: 'production',
+      DOTENV_CONFIG_PATH: path.join(envOverrides.DATA_DIR ?? createTempDataDir(), 'test.env'),
       ...envOverrides,
     };
     for (const [k, v] of Object.entries(envOverrides)) {
@@ -97,6 +98,7 @@ async function startTestServer(envOverrides: Record<string, string | undefined>)
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     NODE_ENV: 'production',
+    DOTENV_CONFIG_PATH: path.join(envOverrides.DATA_DIR ?? createTempDataDir(), 'test.env'),
     PORT: String(port),
     JWT_SECRET: STRONG_JWT_SECRET,
     CREDENTIALS_SECRET: STRONG_CRED_SECRET,

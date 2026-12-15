@@ -1,4 +1,5 @@
 import { DEFAULT_BATTERY_THRESHOLDS, getBeaconBatteryBand } from './telemetryThresholds.ts';
+import { defaultPresentation, type Presentation } from './presentation.ts';
 
 export type ReportRow = Record<string, unknown>;
 export interface ReportChart {
@@ -89,7 +90,7 @@ export function getReportChart(type: string, rows: ReportRow[], thresholds = DEF
   }
 }
 
-export function getReportAnalytics(type: string, rows: ReportRow[], thresholds = DEFAULT_BATTERY_THRESHOLDS): ReportAnalyticsBundle {
+export function getReportAnalytics(type: string, rows: ReportRow[], thresholds = DEFAULT_BATTERY_THRESHOLDS, colors: Presentation['charts'] = defaultPresentation.charts): ReportAnalyticsBundle {
   if (!rows.length) {
     return { kpis: [], primary: null, secondary: null };
   }
@@ -178,10 +179,10 @@ export function getReportAnalytics(type: string, rows: ReportRow[], thresholds =
               ...p,
               color:
                 p.label === 'Critical' || p.label === 'High'
-                  ? '#dc2626'
+                  ? colors.critical
                   : p.label === 'Medium'
-                  ? '#d97706'
-                  : '#64748b',
+                  ? colors.warning
+                  : colors.observed,
             })),
           }
         : null;
@@ -207,7 +208,7 @@ export function getReportAnalytics(type: string, rows: ReportRow[], thresholds =
         .map((r) => ({
           label: String(r.asset_id ?? 'Asset'),
           value: Number(r.predicted_dispatch_sec),
-          color: String(r.delay_risk ?? '') === 'High' ? '#dc2626' : '#0D597C',
+          color: String(r.delay_risk ?? '') === 'High' ? colors.critical : colors.observed,
         }))
         .filter((p) => Number.isFinite(p.value) && p.value >= 0)
         .sort((a, b) => b.value - a.value)
@@ -267,7 +268,7 @@ export function getReportAnalytics(type: string, rows: ReportRow[], thresholds =
           return {
             label: String(r.beacon_id ?? 'Beacon'),
             value: v,
-            color: band === 'Critical' ? '#dc2626' : band === 'Low' ? '#d97706' : '#059669',
+            color: band === 'Critical' ? colors.critical : band === 'Low' ? colors.warning : colors.normal,
           };
         })
         .sort((a, b) => a.value - b.value)

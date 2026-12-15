@@ -8,6 +8,34 @@ export type NotificationSoundKind =
   | 'error';
 
 const SOUND_PREF_KEY = 'ble_alert_sound_enabled';
+const ALERT_STYLE_KEY = 'ble_alert_sound_style';
+export const alertStyles = { tone: 'Alarm tone', voice: 'Spoken alert', both: 'Alarm and voice' } as const;
+export type AlertStyle = keyof typeof alertStyles;
+
+export function getAlertStyle(): AlertStyle {
+  try {
+    const style = localStorage.getItem(ALERT_STYLE_KEY);
+    return style === 'voice' || style === 'both' ? style : 'tone';
+  } catch {
+    return 'tone';
+  }
+}
+
+export function setAlertStyle(style: AlertStyle) {
+  try { localStorage.setItem(ALERT_STYLE_KEY, style); } catch { /* Browser storage is optional. */ }
+}
+
+export function playWarehouseAlert(kind: NotificationSoundKind, message: string) {
+  if (!getSoundEnabled()) return;
+  const style = getAlertStyle();
+  const speech = window.speechSynthesis;
+  const canSpeak = speech && typeof SpeechSynthesisUtterance !== 'undefined';
+  if (style !== 'voice' || !canSpeak) playNotificationSound(kind);
+  if (style !== 'tone' && canSpeak) {
+    speech.cancel();
+    speech.speak(new SpeechSynthesisUtterance(message.slice(0, 160)));
+  }
+}
 
 let sharedAudioCtx: AudioContext | null = null;
 let listenersInstalled = false;
@@ -45,6 +73,7 @@ export function getSoundEnabled(): boolean {
 }
 
 export function setSoundEnabled(enabled: boolean): void {
+  if (!enabled) window.speechSynthesis?.cancel();
   try {
     localStorage.setItem(SOUND_PREF_KEY, enabled ? '1' : '0');
   } catch {

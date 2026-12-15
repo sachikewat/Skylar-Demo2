@@ -1,5 +1,7 @@
 import { reportColumnLabel, type ReportChart, type ReportRow } from './reportCharts.js';
 import type { DataMode } from '../types/index.js';
+import { resizeBrandLogo } from './brandLogo.js';
+import type { Presentation } from './presentation.js';
 
 let authToken: string | null = localStorage.getItem('ble_auth_token');
 let currentMode: DataMode = localStorage.getItem('ble_data_mode') === 'DEMO' ? 'DEMO' : 'LIVE';
@@ -176,6 +178,7 @@ export async function exportRowsToPdf(
   rows: ReportRow[],
   chart: ReportChart | null = null,
   secondaryChart: ReportChart | null = null,
+  branding?: Presentation,
 ) {
   const { jsPDF } = await import('jspdf');
   const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
@@ -185,18 +188,35 @@ export async function exportRowsToPdf(
   const lineHeight = 10;
   let y = margin;
   let pageContentStart = 0;
+  const logo = branding && (branding.logo || await resizeBrandLogo('/gaotek-logo.webp').catch(() => ''));
 
   const drawPageTitle = () => {
     doc.setTextColor(20);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(15);
-    doc.text(title, margin, margin);
+    let headerY = margin;
+    if (branding) {
+      let titleX = margin;
+      if (logo) {
+        try {
+          const { width, height } = doc.getImageProperties(logo);
+          const scale = 24 / Math.max(width, height);
+          doc.addImage(logo, 'PNG', margin, margin - 10, width * scale, height * scale, 'brand-logo');
+          titleX += 32;
+        } catch { /* An invalid logo must not prevent the report from exporting. */ }
+      }
+      doc.setFontSize(10);
+      doc.text([branding.company, branding.name, branding.subtitle].filter(Boolean).join(' / '), titleX, margin + 3, { maxWidth: contentWidth - (titleX - margin) });
+      headerY += 28;
+    }
+    doc.setFontSize(15);
+    doc.text(title, margin, headerY);
     doc.setTextColor(75);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(9);
     const details = doc.splitTextToSize(subtitle, contentWidth) as string[];
-    doc.text(details, margin, margin + 16, { lineHeightFactor: lineHeight / 9 });
-    y = margin + 16 + details.length * lineHeight + 12;
+    doc.text(details, margin, headerY + 16, { lineHeightFactor: lineHeight / 9 });
+    y = headerY + 16 + details.length * lineHeight + 12;
     pageContentStart = y;
   };
   const addPage = () => {
@@ -205,7 +225,7 @@ export async function exportRowsToPdf(
   };
   drawPageTitle();
 
-  const renderChartSection = (c: ReportChart) => {
+  const renderChartSection = (c: ReportChart, color = '#0d597c') => {
     if (!c.points.length) return;
     const scale = Math.max(1, ...c.points.map((point) => point.value));
     const labelWidth = 170;
@@ -235,7 +255,7 @@ export async function exportRowsToPdf(
       doc.setFillColor(235, 239, 245);
       doc.rect(margin + labelWidth, y, barWidth, 9, 'F');
       if (point.value > 0) {
-        doc.setFillColor(13, 89, 124);
+        doc.setFillColor(point.color || color);
         doc.rect(margin + labelWidth, y, (point.value / scale) * barWidth, 9, 'F');
       }
       doc.text(String(point.value), margin + contentWidth, y + 8, { align: 'right' });
@@ -244,8 +264,8 @@ export async function exportRowsToPdf(
     y += 16;
   };
 
-  if (chart) renderChartSection(chart);
-  if (secondaryChart) renderChartSection(secondaryChart);
+  if (chart) renderChartSection(chart, branding?.charts.observed);
+  if (secondaryChart) renderChartSection(secondaryChart, branding?.charts.expected);
 
   const keys = Object.keys(rows[0] ?? {});
   if (keys.length) {

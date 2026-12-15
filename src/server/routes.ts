@@ -42,6 +42,7 @@ import { liveManager } from './liveManager.ts';
 import { gatewayApiService, type GatewayApiEndpointKey } from './gatewayApiService.ts';
 import { realtimeHub } from './realtime.ts';
 import { WORKFLOW_ANOMALY_DEFAULT_SCORE } from '../lib/telemetryThresholds.ts';
+import { defaultPresentation, presentationKey, readPresentation } from '../lib/presentation.ts';
 import type { DataMode } from '../types/index.ts';
 
 const rateBuckets = new Map<string, { count: number; resetAt: number }>();
@@ -2842,6 +2843,57 @@ export function createApiRouter() {
   });
 
   // ---------------- SETTINGS, MODELS & USERS ----------------
+  router.get('/settings/presentation', (_req, res) => {
+    const row = db.prepare('SELECT value_json FROM system_settings WHERE key = ?').get(presentationKey) as
+      { value_json: string } | undefined;
+    res.json({ presentation: readPresentation(row ? JSON.parse(row.value_json) : null) ?? defaultPresentation });
+  });
+
+  const retentionTables = [
+    ['raw_ble_observations', 'ts_utc < ?'],
+    ['normalized_events', 'ts_utc < ?'],
+    ['movement_history', 'transition_ts_utc < ?'],
+    ['audit_logs', 'created_at_utc < ?'],
+    ['anomalies', "detection_ts_utc < ? AND status IN ('Resolved', 'Dismissed')"],
+  ] as const;
+
+  router.post('/settings/retention', (req: AuthedRequest, res: Response) => {
+    const role = db.prepare('SELECT r.name FROM users u JOIN roles r ON r.id = u.role_id WHERE u.id = ? AND u.is_active = 1')
+      .get(req.user?.userId ?? null) as { name: string } | undefined;
+    if (role?.name !== 'Administrator') {
+      return res.status(403).json({ error: 'Only an administrator can manage historical deletion.' });
+    }
+    const { days, mode, confirm } = req.body ?? {};
+    if (!Number.isInteger(days) || days < 1 || days > 3650 || !['LIVE', 'DEMO'].includes(mode) ||
+        mode !== getDataMode(req) || typeof confirm !== 'boolean') {
+      return res.status(400).json({ error: 'Use a valid data mode and a whole retention period between 1 and 3650 days.' });
+    }
+    const latestCutoff = Date.now() - days * 86_400_000;
+    const requestedCutoff = typeof req.body.cutoff === 'string' ? Date.parse(req.body.cutoff) : NaN;
+    if (confirm && (!Number.isFinite(requestedCutoff) || requestedCutoff > latestCutoff || requestedCutoff < latestCutoff - 600_000)) {
+      return res.status(400).json({ error: 'Preview the cleanup again before confirming deletion.' });
+    }
+    const cutoff = new Date(confirm ? requestedCutoff : latestCutoff).toISOString();
+    const counts = db.transaction(() => {
+      const results: Record<string, number> = {};
+      for (const [table, condition] of retentionTables) {
+        const where = `WHERE data_mode = ? AND ${condition}`;
+        if (confirm) {
+          results[table] = Number(db.prepare(`DELETE FROM ${table} ${where}`).run(mode, cutoff).changes);
+        } else {
+          const row = db.prepare(`SELECT COUNT(*) AS count FROM ${table} ${where}`).get(mode, cutoff) as { count: number };
+          results[table] = Number(row.count);
+        }
+      }
+      if (confirm) {
+        logAudit({ user: req.user, action: 'DELETE_OLD_DATA', resourceType: 'retention',
+          details: { days, cutoff, counts: results }, ip: req.ip, dataMode: mode });
+      }
+      return results;
+    })();
+    res.json({ cutoff, counts });
+  });
+
   router.get('/settings', (_req: AuthedRequest, res: Response) => {
     const settingsRows = db.prepare('SELECT * FROM system_settings').all() as Array<{ key: string; value_json: string; category: string }>;
     const settings: Record<string, unknown> = {};
@@ -2858,6 +2910,11 @@ export function createApiRouter() {
   router.put('/settings', requirePermission('write:settings'), (req: AuthedRequest, res: Response) => {
     const mode = getDataMode(req);
     const updates = (req.body?.settings || {}) as Record<string, unknown>;
+    if (presentationKey in updates) {
+      const presentation = readPresentation(updates[presentationKey]);
+      if (!presentation) return res.status(400).json({ error: 'Invalid theme or branding settings.' });
+      updates[presentationKey] = presentation;
+    }
     if ('alerts.criticalBatteryPercent' in updates || 'alerts.lowBatteryPercent' in updates) {
       const saved = getBatteryThresholds();
       const critical = 'alerts.criticalBatteryPercent' in updates ? updates['alerts.criticalBatteryPercent'] : saved.critical;
@@ -2890,16 +2947,23 @@ export function createApiRouter() {
       }
     }
 
-    const etaResult = recomputeAllEtaPredictions(mode);
-    updateCongestionSnapshot(mode);
-    realtimeHub.broadcast('telemetry:updated', { source: 'settings_updated', ts_utc: now }, mode);
-
+    let etaUpdated = 0;
+    if (Object.keys(updates).some((key) => key !== presentationKey)) {
+      etaUpdated = recomputeAllEtaPredictions(mode).updatedCount;
+      updateCongestionSnapshot(mode);
+      realtimeHub.broadcast('telemetry:updated', { source: 'settings_updated', ts_utc: now }, mode);
+    }
     const models = (db.prepare('SELECT * FROM model_versions ORDER BY id ASC').all() as Array<Record<string, unknown>>).map((m) => ({
       ...m,
       is_active: Boolean(m.is_active),
     }));
-    logAudit({ user: req.user, action: 'UPDATE_SETTINGS', resourceType: 'settings', details: updates, ip: req.ip, dataMode: mode });
-    res.json({ updated: true, etaUpdated: etaResult.updatedCount, models });
+    const auditUpdates = { ...updates };
+    if (presentationKey in auditUpdates) {
+      const { logo, ...presentation } = readPresentation(auditUpdates[presentationKey])!;
+      auditUpdates[presentationKey] = { ...presentation, customLogo: Boolean(logo) };
+    }
+    logAudit({ user: req.user, action: 'UPDATE_SETTINGS', resourceType: 'settings', details: auditUpdates, ip: req.ip, dataMode: mode });
+    res.json({ updated: true, etaUpdated, models });
   });
 
   router.put('/models/:version', requirePermission('write:settings'), (req: AuthedRequest, res: Response) => {

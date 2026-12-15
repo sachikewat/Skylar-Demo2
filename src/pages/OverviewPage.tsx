@@ -175,6 +175,7 @@ export const OverviewPage: React.FC = () => {
     user,
     notify,
     triggerRefresh,
+    presentation: { charts },
   } = useApp();
 
   const { data, loading, error, reload } = useModeData<OverviewResponse>(
@@ -943,7 +944,7 @@ export const OverviewPage: React.FC = () => {
                   data={scopedZoneDist.map((z) => ({
                     label: z.name,
                     value: z.count,
-                    color: z.name === 'Dispatch' ? '#28796e' : z.name === 'Storage' ? '#0D597C' : '#47668a',
+                    color: z.name === 'Dispatch' ? charts.normal : z.name === 'Storage' ? charts.observed : charts.expected,
                   }))}
                   primaryLabel="Assets"
                 />
@@ -954,7 +955,7 @@ export const OverviewPage: React.FC = () => {
                     label: d.zone,
                     value: d.avgDwellSec,
                     secondaryValue: d.expectedDwellSec,
-                    color: d.avgDwellSec > d.expectedDwellSec ? '#d97706' : '#0D597C',
+                    color: d.avgDwellSec > d.expectedDwellSec ? charts.warning : charts.observed,
                   }))}
                   unit="s"
                   primaryLabel="Avg Dwell"

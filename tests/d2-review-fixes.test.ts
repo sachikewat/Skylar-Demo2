@@ -7,6 +7,7 @@ import net from 'node:net';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import Database from 'better-sqlite3';
 import { getReportAnalytics } from '../src/lib/reportCharts.ts';
+import { defaultPresentation, presentationKey } from '../src/lib/presentation.ts';
 
 const ROOT_DIR = process.cwd();
 const STRONG_JWT_SECRET = 'f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f00';
@@ -130,6 +131,53 @@ after(() => {
   }
   for (const dir of tempDirs) {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Workspace branding validates saved settings and retention previews and deletes only the selected dataset', async () => {
+  const dir = createTempDataDir();
+  const srv = await startTestServer(dir);
+  try {
+    const token = await loginAs(srv.baseUrl, 'revadmin', 'RevAdmin!2026Strong');
+    const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'X-Data-Mode': 'DEMO' };
+    const presentation = { ...defaultPresentation, name: 'Test Warehouse', accent: '#344155' };
+    const save = (value: unknown) => fetch(`${srv.baseUrl}/api/settings`, {
+      method: 'PUT', headers, body: JSON.stringify({ settings: { [presentationKey]: value } }),
+    });
+    assert.equal((await save({ ...presentation, accent: 'invalid' })).status, 400);
+    assert.equal((await save(presentation)).status, 200);
+    assert.deepEqual(await fetch(`${srv.baseUrl}/api/settings/presentation`, { headers }).then(r => r.json()), { presentation });
+
+    const sqlite = new Database(path.join(dir, 'ble_analytics.db'));
+    try {
+      const insert = sqlite.prepare(`INSERT INTO raw_ble_observations
+        (beacon_id, gateway_id, ts_utc, received_at_utc, rssi_dbm, payload_json, data_mode)
+        VALUES ('RETENTION-TEST', 'GW-TEST', ?, ?, -45, '{}', ?)`);
+      const old = '2000-01-01T00:00:00.000Z';
+      const current = new Date().toISOString();
+      insert.run(old, old, 'DEMO');
+      insert.run(old, old, 'LIVE');
+      insert.run(current, current, 'DEMO');
+      const retention = (body: object) => fetch(`${srv.baseUrl}/api/settings/retention`, {
+        method: 'POST', headers, body: JSON.stringify({ days: 7, mode: 'DEMO', ...body }),
+      });
+      const selected = () => sqlite.prepare("SELECT data_mode FROM raw_ble_observations WHERE beacon_id = 'RETENTION-TEST' ORDER BY id").all();
+      assert.equal((await retention({ confirm: true })).status, 400);
+      assert.equal((await retention({ confirm: false, mode: 'LIVE' })).status, 400);
+      const preview = await retention({ confirm: false });
+      assert.equal(preview.status, 200);
+      const { counts, cutoff } = await preview.json();
+      assert.equal(counts.raw_ble_observations, 1);
+      assert.equal(selected().length, 3);
+      assert.equal((await retention({ confirm: true, cutoff })).status, 200);
+      assert.deepEqual(selected(), [{ data_mode: 'LIVE' }, { data_mode: 'DEMO' }]);
+      const audit = sqlite.prepare("SELECT data_mode FROM audit_logs WHERE action = 'DELETE_OLD_DATA'").get();
+      assert.deepEqual(audit, { data_mode: 'DEMO' });
+    } finally {
+      sqlite.close();
+    }
+  } finally {
+    await srv.stop();
   }
 });
 

@@ -29,7 +29,7 @@ interface ReportResult {
   batteryThresholds?: BatteryThresholds;
 }
 
-function ReportChartPreview({ chart }: { chart: ReportChart }) {
+function ReportChartPreview({ chart, color }: { chart: ReportChart; color: string }) {
   const showInteractive = chart.points.length <= 10;
   const scale = Math.max(1, ...chart.points.map((point) => point.value));
   return (
@@ -44,7 +44,7 @@ function ReportChartPreview({ chart }: { chart: ReportChart }) {
             data={chart.points.map((p) => ({
               label: p.label,
               value: p.value,
-              color: p.color || '#0D597C',
+              color: p.color || color,
             }))}
             unit={` ${chart.unit}`}
             primaryLabel={chart.title}
@@ -59,7 +59,7 @@ function ReportChartPreview({ chart }: { chart: ReportChart }) {
               <span aria-hidden="true" className="h-2.5 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
                 <span
                   className="block h-full rounded-full"
-                  style={{ width: `${(point.value / scale) * 100}%`, backgroundColor: point.color || '#0D597C' }}
+                  style={{ width: `${(point.value / scale) * 100}%`, backgroundColor: point.color || color }}
                 />
               </span>
               <span className="text-right font-semibold tabular-nums">{point.value.toLocaleString()}</span>
@@ -72,7 +72,7 @@ function ReportChartPreview({ chart }: { chart: ReportChart }) {
 }
 
 export const ReportsPage: React.FC = () => {
-  const { dataMode, notify } = useApp();
+  const { dataMode, notify, presentation } = useApp();
   const [reportType, setReportType] = useState('asset-movement');
   const [assetFilter, setAssetFilter] = useState('ALL');
   const [zoneFilter, setZoneFilter] = useState('ALL');
@@ -101,7 +101,7 @@ export const ReportsPage: React.FC = () => {
   }), [requestKey]);
   const result = data?.requestKey === requestKey && data.result.dataMode === dataMode ? data.result : null;
   const rows = result?.rows ?? [];
-  const analytics = getReportAnalytics(reportType, rows, result?.batteryThresholds);
+  const analytics = getReportAnalytics(reportType, rows, result?.batteryThresholds, presentation.charts);
   const chart = analytics.primary;
   const activeLabel = REPORT_TYPES.find((report) => report.id === reportType)?.label ?? reportType;
   const columns = Object.keys(rows[0] ?? {});
@@ -115,7 +115,7 @@ export const ReportsPage: React.FC = () => {
         `${rows.length} records`,
         ...filters,
       ].join(' | ');
-      await exportRowsToPdf(`${activeLabel} (${dataMode})`, subtitle, rows, analytics.primary, analytics.secondary);
+      await exportRowsToPdf(`${activeLabel} (${dataMode})`, subtitle, rows, analytics.primary, analytics.secondary, presentation);
     } catch {
       notify('error', 'The PDF could not be prepared. Try exporting it again.');
     } finally {
@@ -209,8 +209,8 @@ export const ReportsPage: React.FC = () => {
       )}
       {viewMode !== 'table' && (chart || analytics.secondary) && (
         <div className={`grid gap-4 ${chart && analytics.secondary ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1'}`}>
-          {chart && <ReportChartPreview chart={chart} />}
-          {analytics.secondary && <ReportChartPreview chart={analytics.secondary} />}
+          {chart && <ReportChartPreview chart={chart} color={presentation.charts.observed} />}
+          {analytics.secondary && <ReportChartPreview chart={analytics.secondary} color={presentation.charts.expected} />}
         </div>
       )}
       {viewMode !== 'table' && analytics.trend && analytics.trend.length >= 2 && (

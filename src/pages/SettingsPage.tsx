@@ -12,10 +12,14 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api.js';
-import { useApp } from '../context/AppContext.js';
+import { useApp, type SettingsTab } from '../context/AppContext.js';
 import { PageErrorBanner, PageLoadingPanel, StatusLabel } from '../components/StatusBadge.js';
 import { hasPermission } from '../lib/permissions.js';
 import type { ModelVersion, Role, User } from '../types/index.js';
+import { PresentationSettings } from '../components/PresentationSettings.js';
+import { HistoricalCleanup } from '../components/HistoricalCleanup.js';
+import { defaultPresentation, presentationKey, readPresentation, type Presentation } from '../lib/presentation.js';
+import { alertStyles, getAlertStyle, setAlertStyle, type AlertStyle } from '../lib/sound.js';
 
 const featureNames: Record<string, string> = {
   'markov-dd-v2.0': 'Route Anomaly Detection',
@@ -45,6 +49,8 @@ export const SettingsPage: React.FC = () => {
     setSettingsTab,
     triggerRefresh,
     user,
+    dataMode,
+    setPresentation,
   } = useApp();
   const canManageSettings = hasPermission(user, 'write:settings');
   const canManageUsers = hasPermission(user, 'write:users');
@@ -55,6 +61,8 @@ export const SettingsPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [logoLoading, setLogoLoading] = useState(false);
+  const [alertStyle, setAlertStyleState] = useState(getAlertStyle);
   const [recomputing, setRecomputing] = useState(false);
   const [updatingModel, setUpdatingModel] = useState<string | null>(null);
   const [expandedModel, setExpandedModel] = useState<string | null>('eta-baseline-v1.1');
@@ -77,7 +85,9 @@ export const SettingsPage: React.FC = () => {
           ? apiFetch<{ users: User[]; roles: Role[] }>('/api/users')
           : Promise.resolve({ users: [] as User[], roles: [] as Role[] }),
       ]);
-      setSettings(sRes.settings);
+      setSettings({ ...sRes.settings,
+        [presentationKey]: readPresentation(sRes.settings[presentationKey]) ?? defaultPresentation,
+      });
       setModels(sRes.models);
       setNoteDrafts(
         Object.fromEntries(sRes.models.map((m) => [m.version, displayNote(m.calibration_notes)]))
@@ -106,15 +116,25 @@ export const SettingsPage: React.FC = () => {
   };
 
   const handleSaveSettings = async (customSuccessMsg?: string) => {
+    const { [presentationKey]: appearanceDraft, ...systemSettings } = settings;
+    const presentation = settingsTab === 'presentation' ? readPresentation(appearanceDraft) : null;
+    if (settingsTab === 'presentation' && !presentation) {
+      notify('error', 'Enter a brand name and valid theme values.');
+      return;
+    }
     setSaving(true);
     try {
       const res = await apiFetch<{ updated: boolean; etaUpdated?: number; models?: ModelVersion[] }>('/api/settings', {
         method: 'PUT',
-        body: JSON.stringify({ settings }),
+        body: JSON.stringify({ settings: presentation ? { [presentationKey]: presentation } : systemSettings }),
       });
       if (res.models) setModels(res.models);
+      if (presentation) {
+        updateField(presentationKey, presentation);
+        setPresentation(presentation);
+      }
       triggerRefresh();
-      notify('success', customSuccessMsg || 'System settings saved and forecasts refreshed');
+      notify('success', customSuccessMsg || (presentation ? 'Branding and theme saved' : 'System settings saved and forecasts refreshed'));
     } catch (err) {
       notify('error', err instanceof Error ? err.message : 'Failed to save settings (Admin permission required)');
     } finally {
@@ -223,7 +243,7 @@ export const SettingsPage: React.FC = () => {
         {settingsTab !== 'users' && canManageSettings && (
           <button
             type="button"
-            disabled={saving}
+            disabled={saving || logoLoading || loading || !!loadError}
             onClick={() => handleSaveSettings()}
             className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#0D597C] hover:bg-[#09415B] disabled:opacity-60 rounded-xl shadow-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
           >
@@ -254,10 +274,11 @@ export const SettingsPage: React.FC = () => {
       <div className="flex flex-wrap gap-1 p-1 bg-white border border-[#E1E6EF] rounded-xl w-fit">
         {([
           ['general', 'General & Warehouse'],
+          ['presentation', 'Branding & Theme'],
           ['data', 'Data & Alerts'],
           ['ai', 'Forecasts & Thresholds'],
           ...(canManageUsers ? ([['users', 'Users & RBAC Roles']] as const) : []),
-        ] as ReadonlyArray<readonly ['general' | 'data' | 'ai' | 'users', string]>).map(([id, label]) => (
+        ] as ReadonlyArray<readonly [SettingsTab, string]>).map(([id, label]) => (
           <button
             key={id}
             type="button"
@@ -273,8 +294,27 @@ export const SettingsPage: React.FC = () => {
         ))}
       </div>
 
+      {settingsTab === 'presentation' && (
+        <PresentationSettings
+          value={(settings[presentationKey] as Presentation | undefined) ?? defaultPresentation}
+          onChange={(patch) => setSettings((prev) => ({
+            ...prev, [presentationKey]: { ...((prev[presentationKey] as Presentation | undefined) ?? defaultPresentation), ...patch },
+          }))}
+          disabled={!canManageSettings || saving}
+          onError={(message) => notify('error', message)}
+          onUploading={setLogoLoading}
+        />
+      )}
+
       {settingsTab === 'general' && (
         <div className="space-y-5">
+          <section className="app-panel flex flex-wrap items-center justify-between gap-3 p-6">
+            <div>
+              <h2 className="text-base font-semibold">BLE Feed Connection</h2>
+              <p className="text-sm text-slate-600">View your telemetry endpoint, run a connection test and manage polling in Gateway API Monitor.</p>
+            </div>
+            <button type="button" className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold" onClick={() => setActivePage('gateway-api')}>Open BLE Feed Settings</button>
+          </section>
           <fieldset disabled={!canManageSettings} className="bg-white border border-[#E1E6EF] rounded-2xl p-6 shadow-xs grid grid-cols-1 md:grid-cols-2 gap-4 disabled:opacity-75">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Application Name</label>
@@ -312,10 +352,19 @@ export const SettingsPage: React.FC = () => {
                 <span>Popup Notifications &amp; Alert Sound</span>
               </div>
               <p className="text-xs text-slate-600">
-                Play an audio chime whenever a new warehouse alert, anomaly, or notification arrives in this browser.
+                Choose how warehouse alerts sound in this browser.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              <label className="flex items-center gap-2 text-xs font-medium">Alert playback
+                <select value={alertStyle} onChange={(e) => {
+                  const next = e.target.value as AlertStyle;
+                  setAlertStyle(next);
+                  setAlertStyleState(next);
+                }} className="rounded-lg border border-slate-300 bg-white px-2 py-1.5">
+                  {Object.entries(alertStyles).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+                </select>
+              </label>
               <button
                 type="button"
                 role="switch"
@@ -333,7 +382,7 @@ export const SettingsPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() =>
-                  notify('warning', 'Sample warehouse alert notification with audio chime.', {
+                  notify('warning', 'Sample warehouse alert notification.', {
                     title: 'Test Alert Notification',
                     severity: 'High',
                     actionLabel: 'View alerts',
@@ -381,11 +430,22 @@ export const SettingsPage: React.FC = () => {
               <span>{appearance === 'dark' ? 'Appearance: Dark' : 'Appearance: Light (Default)'}</span>
             </button>
           </div>
+          <section className="app-panel flex flex-wrap items-center justify-between gap-3 p-6">
+            <div>
+              <h2 className="text-base font-semibold">Signed-In Operator</h2>
+              <p className="text-sm text-slate-600">{user?.full_name} · {user?.role_name} · {user?.email}</p>
+            </div>
+            <div className="flex flex-wrap gap-3 text-sm">
+              <a href="https://github.com/sachikewat/Skylar-Demo2#7-key-api-endpoints" target="_blank" rel="noreferrer" className="text-[#0D597C] underline">API Documentation</a>
+              <a href="/api/health" target="_blank" rel="noreferrer" className="text-[#0D597C] underline">Health Check</a>
+            </div>
+          </section>
         </div>
       )}
 
       {settingsTab === 'data' && (
         <div className="space-y-5">
+          <HistoricalCleanup key={dataMode} />
           <fieldset disabled={!canManageSettings} className="bg-white border border-[#E1E6EF] rounded-2xl p-6 shadow-xs grid grid-cols-1 md:grid-cols-2 gap-4 disabled:opacity-75">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Telemetry Retention (Days)</label>

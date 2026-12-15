@@ -93,6 +93,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     systemStatus,
     appearance,
     toggleAppearance,
+    presentation,
   } = useApp();
 
   const [collapsed, setCollapsed] = useState(false);
@@ -210,18 +211,21 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           <button
             type="button"
             onClick={() => navigateTo('overview')}
-            aria-label="BLE Analytics home"
-            title="BLE Analytics"
+            aria-label={`${presentation.name} home`}
+            title={[presentation.company, presentation.name].filter(Boolean).join(' · ')}
             className="flex items-center gap-2.5 min-w-0 text-left rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0D597C]"
           >
             <img
-              src="/gaotek-logo.webp"
-              alt="GAO Tek"
+              src={presentation.logo || '/gaotek-logo.webp'}
+              alt={presentation.logo ? presentation.company : 'GAO Tek'}
               className="w-9 h-9 object-contain shrink-0 drop-shadow-xs"
             />
             {!isCompact && (
-              <span className="font-display font-bold text-base text-slate-900 truncate">
-                BLE Analytics
+              <span className="min-w-0">
+                <span className="block font-display font-bold text-base text-slate-900 truncate">{presentation.name}</span>
+                {(presentation.subtitle || presentation.company) && (
+                  <span className="block text-xs text-slate-600 truncate">{presentation.subtitle || presentation.company}</span>
+                )}
               </span>
             )}
           </button>

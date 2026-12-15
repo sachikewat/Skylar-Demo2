@@ -384,3 +384,34 @@ thead > tr > :is(th, td),
     --hover-duration: 0ms;
   }
 }
+
+/* Apply workspace accents to existing brand utilities in both appearances. */
+html[data-custom-theme] {
+  --brand-violet: color-mix(in srgb, var(--workspace-accent), black 55%);
+  --brand-violet-hover: color-mix(in srgb, var(--workspace-accent), black 65%);
+  --brand-violet-soft: color-mix(in srgb, var(--workspace-accent), white 91%);
+  --workspace-accent-text: var(--brand-violet);
+  --focus-ring: var(--workspace-accent-text);
+}
+html.dark[data-custom-theme] {
+  --brand-violet-soft: color-mix(in srgb, var(--workspace-accent), #131c2e 85%);
+  --workspace-accent-text: color-mix(in srgb, var(--workspace-accent), white 67%);
+}
+html[data-custom-theme] :is(.bg-\[\#0D597C\], .bg-\[\#09415B\]) {
+  background-color: var(--brand-violet);
+}
+html[data-custom-theme] :is(.hover\:bg-\[\#0D597C\], .hover\:bg-\[\#09415B\]):hover {
+  background-color: var(--brand-violet-hover);
+}
+html[data-custom-theme] :is(.bg-\[\#EBF6FB\], .bg-\[\#DCF0F9\]),
+html[data-custom-theme] :is(.hover\:bg-\[\#EBF6FB\], .hover\:bg-\[\#DCF0F9\]):hover {
+  background-color: var(--brand-violet-soft);
+}
+html[data-custom-theme] :is(.text-\[\#0D597C\], .text-\[\#09415B\], .text-\[\#0A4662\]),
+html[data-custom-theme] :is(.hover\:text-\[\#0D597C\], .hover\:text-\[\#09415B\]):hover,
+html[data-custom-theme] .group:hover :is(.group-hover\:text-\[\#0D597C\], .group-hover\:text-\[\#0A4662\]) {
+  color: var(--workspace-accent-text);
+}
+html[data-custom-theme] .focus-visible\:outline-\[\#0D597C\]:focus-visible {
+  outline-color: var(--focus-ring);
+}

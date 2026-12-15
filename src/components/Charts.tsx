@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useId, useState } from 'react';
+import { useApp } from '../context/AppContext.js';
 
 interface BarItem {
   label: string;
@@ -14,6 +15,7 @@ export const InteractiveBarChart: React.FC<{
   primaryLabel?: string;
   height?: number;
 }> = ({ data, unit = '', primaryLabel = 'Value', secondaryLabel = 'Expected', height = 180 }) => {
+  const { presentation: { charts } } = useApp();
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const maxVal = Math.max(1, ...data.flatMap((d) => [d.value, d.secondaryValue || 0]));
 
@@ -57,14 +59,14 @@ export const InteractiveBarChart: React.FC<{
                 className="w-7 rounded-t-lg transition-all duration-200"
                 style={{
                   height: `${pct}%`,
-                  backgroundColor: item.color || '#0D597C',
+                  backgroundColor: item.color || charts.observed,
                   opacity: hoveredIdx === idx ? 1 : 0.9,
                 }}
               />
               {item.secondaryValue !== undefined && (
                 <div
-                  className="w-4 rounded-t-md bg-[#EBF6FB] border border-[#B6DFEF] transition-all duration-200"
-                  style={{ height: `${secPct}%` }}
+                  className="w-4 rounded-t-md transition-all duration-200"
+                  style={{ height: `${secPct}%`, backgroundColor: charts.expected }}
                 />
               )}
             </div>
@@ -93,7 +95,10 @@ export const SmoothAreaChart: React.FC<{
   unit?: string;
   height?: number;
   strokeColor?: string;
-}> = ({ data, unit = '%', height = 190, strokeColor = '#0D597C' }) => {
+}> = ({ data, unit = '%', height = 190, strokeColor }) => {
+  const { presentation: { charts } } = useApp();
+  const color = strokeColor ?? charts.observed;
+  const gradId = useId();
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
 
   if (data.length === 0) {
@@ -123,7 +128,6 @@ export const SmoothAreaChart: React.FC<{
   const areaPath = `${linePath} L ${coords[coords.length - 1].x.toFixed(1)} ${H} L ${coords[0].x.toFixed(1)} ${H} Z`;
   const activeIdx = hoveredIdx !== null && coords[hoveredIdx] ? hoveredIdx : Math.floor(coords.length / 2);
   const active = coords[activeIdx];
-  const gradId = `fox-area-${strokeColor.replace('#', '')}`;
 
   return (
     <div className="relative select-none" style={{ height }}>
@@ -134,8 +138,8 @@ export const SmoothAreaChart: React.FC<{
       >
         <defs>
           <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor={strokeColor} stopOpacity="0.22" />
-            <stop offset="100%" stopColor={strokeColor} stopOpacity="0.01" />
+            <stop offset="0%" stopColor={color} stopOpacity="0.22" />
+            <stop offset="100%" stopColor={color} stopOpacity="0.01" />
           </linearGradient>
         </defs>
         {[0.25, 0.5, 0.75].map((frac) => (
@@ -153,7 +157,7 @@ export const SmoothAreaChart: React.FC<{
         <path
           d={linePath}
           fill="none"
-          stroke={strokeColor}
+          stroke={color}
           strokeWidth="2.25"
           strokeLinecap="round"
           strokeLinejoin="round"
@@ -169,7 +173,7 @@ export const SmoothAreaChart: React.FC<{
               strokeDasharray="3 3"
               strokeWidth="1.25"
             />
-            <circle cx={active.x} cy={active.y} r="4.5" fill={strokeColor} stroke="#FFFFFF" strokeWidth="2" />
+            <circle cx={active.x} cy={active.y} r="4.5" fill={color} stroke="#FFFFFF" strokeWidth="2" />
           </>
         )}
         {coords.map((c, idx) => (
@@ -211,7 +215,8 @@ export const SmoothAreaChart: React.FC<{
   );
 };
 
-export const SparkLine: React.FC<{ values: number[]; color?: string }> = ({ values, color = '#0D597C' }) => {
+export const SparkLine: React.FC<{ values: number[]; color?: string }> = ({ values, color }) => {
+  const { presentation: { charts } } = useApp();
   if (values.length < 2) return null;
   const min = Math.min(...values);
   const max = Math.max(...values);
@@ -225,7 +230,7 @@ export const SparkLine: React.FC<{ values: number[]; color?: string }> = ({ valu
     .join(' ');
   return (
     <svg width="64" height="24" viewBox="0 0 64 24" className="shrink-0">
-      <polyline fill="none" stroke={color} strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" points={pts} />
+      <polyline fill="none" stroke={color ?? charts.observed} strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" points={pts} />
     </svg>
   );
 };

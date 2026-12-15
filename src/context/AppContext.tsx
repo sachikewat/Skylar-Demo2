@@ -5,10 +5,12 @@ import {
   getSoundEnabled,
   installAudioUnlockListeners,
   playNotificationSound,
+  playWarehouseAlert,
   setSoundEnabled as persistSoundEnabled,
   type NotificationSoundKind,
 } from '../lib/sound.js';
 import type { AlertItem, DataMode, SimulatorStatus, SystemStatusSummary, User } from '../types/index.js';
+import { defaultPresentation, fontThemes, readPresentation, type Presentation } from '../lib/presentation.js';
 
 export type NavPageId =
   | 'overview'
@@ -29,7 +31,7 @@ export type NavPageId =
   | 'notifications'
   | 'settings';
 
-export type SettingsTab = 'general' | 'data' | 'ai' | 'users';
+export type SettingsTab = 'general' | 'presentation' | 'data' | 'ai' | 'users';
 
 export interface ToastOptions {
   title?: string;
@@ -61,6 +63,8 @@ interface ConfirmDialogState {
 }
 
 interface AppContextValue {
+  presentation: Presentation;
+  setPresentation: (presentation: Presentation) => void;
   dataMode: DataMode;
   requestModeSwitch: (next: DataMode) => void;
   activePage: NavPageId;
@@ -98,6 +102,7 @@ interface AppContextValue {
 const AppContext = createContext<AppContextValue | null>(null);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [presentation, setPresentation] = useState(defaultPresentation);
   const [dataMode, setDataModeState] = useState<DataMode>(() => getApiMode());
   const [activePage, setActivePage] = useState<NavPageId>('overview');
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
@@ -145,6 +150,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   useEffect(() => {
+    if (!user) {
+      setPresentation(defaultPresentation);
+      return;
+    }
+    const controller = new AbortController();
+    apiFetch<{ presentation: Presentation }>('/api/settings/presentation', { signal: controller.signal })
+      .then((result) => {
+        if (!controller.signal.aborted) setPresentation(readPresentation(result.presentation) ?? defaultPresentation);
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [user]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    const accent = presentation.accent.toLowerCase();
+    const custom = accent !== defaultPresentation.accent;
+    root.toggleAttribute('data-custom-theme', custom);
+    root.style.setProperty('--workspace-accent', accent);
+    const font = fontThemes[presentation.font][1];
+    for (const token of ['--font-sans', '--font-display', '--font-mono']) {
+      if (font) root.style.setProperty(token, font);
+      else root.style.removeProperty(token);
+    }
+    document.title = presentation.name === defaultPresentation.name && !presentation.subtitle
+      ? 'BLE Mobile Asset and Workflow Anomaly Analytics'
+      : [presentation.name, presentation.subtitle].filter(Boolean).join(' · ');
+  }, [presentation]);
+
+  useEffect(() => {
     document.documentElement.classList.toggle('dark', appearance === 'dark');
     try {
       localStorage.setItem('ble_appearance', appearance);
@@ -185,7 +220,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       else if (type === 'error') soundKind = 'error';
       else if (type === 'warning') soundKind = 'warning';
       else if (type === 'success') soundKind = 'success';
-      playNotificationSound(soundKind);
+      if (options?.severity) playWarehouseAlert(soundKind, options.title || 'New warehouse alert');
+      else playNotificationSound(soundKind);
     }
 
     const duration = options?.durationMs ?? (options?.severity || type === 'error' || type === 'warning' ? 8500 : 5000);
@@ -630,6 +666,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   return (
     <AppContext.Provider
       value={{
+        presentation,
+        setPresentation,
         dataMode,
         requestModeSwitch,
         activePage,

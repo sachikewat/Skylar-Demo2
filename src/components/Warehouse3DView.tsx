@@ -342,6 +342,7 @@ export const Warehouse3DView: React.FC<Warehouse3DViewProps> = ({
   onOpenZoneModal,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
+  const staticLayoutRef = useRef('');
   const [cameraPreset, setCameraPreset] = useState<CameraPresetKey>('isometric');
   const [hudCollapsed, setHudCollapsed] = useState(false);
   const [webglError, setWebglError] = useState<string | null>(null);
@@ -748,6 +749,7 @@ export const Warehouse3DView: React.FC<Warehouse3DViewProps> = ({
       envTex.dispose();
       renderer.dispose();
       sceneCtrlRef.current = null;
+      staticLayoutRef.current = '';
     };
   }, []);
 
@@ -756,6 +758,18 @@ export const Warehouse3DView: React.FC<Warehouse3DViewProps> = ({
     const ctrl = sceneCtrlRef.current;
     if (!ctrl) return;
     const { staticGroup, zoneAnchors, requestRender } = ctrl;
+    const coverage = new Map<number, boolean>();
+    for (const gateway of gateways) {
+      const online = String(gateway.status).toUpperCase() === 'ONLINE';
+      for (const id of gatewayIdsFor(gateway)) {
+        if (id != null) coverage.set(id, online || coverage.get(id) === true);
+      }
+    }
+    // Live polling replaces zone and gateway objects even when the scene has not changed.
+    const layoutKey = JSON.stringify([focusedZoneId, orderedZones.map(({ id, zone_type }) => [
+      id, zone_type, coverage.get(id),
+    ])]);
+    if (layoutKey === staticLayoutRef.current) return;
 
     disposeObject3D(staticGroup);
     staticGroup.clear();
@@ -932,9 +946,8 @@ export const Warehouse3DView: React.FC<Warehouse3DViewProps> = ({
       }
 
       // Mounted BLE Gateway Antenna Node on back wall
-      const zGws = gatewaysForZone(zone.id);
-      const isOnline = zGws.some((g) => String(g.status).toUpperCase() === 'ONLINE');
-      const isCovered = zGws.length > 0;
+      const isOnline = coverage.get(zone.id) === true;
+      const isCovered = coverage.has(zone.id);
       const gwColor = isOnline ? 0x16a34a : isCovered ? 0xd97706 : 0x94a3b8;
       const gwMesh = buildGatewayNodeGroup(gwColor, isOnline);
       gwMesh.position.set(xMid, 2.65, -WH_DEP / 2 + 0.28);
@@ -944,6 +957,7 @@ export const Warehouse3DView: React.FC<Warehouse3DViewProps> = ({
       zoneAnchors.set(zone.id, new THREE.Vector3(xMid, 3.65, -WH_DEP / 2 + 0.25));
     });
 
+    staticLayoutRef.current = layoutKey;
     requestRender();
   }, [orderedZones, gateways, focusedZoneId]);
 

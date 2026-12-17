@@ -5,7 +5,6 @@ import { useModeData } from '../lib/useModeData.js';
 import { hasPermission } from '../lib/permissions.js';
 import { useApp } from '../context/AppContext.js';
 import {
-  AnalyticsProvenanceBar,
   ConfidenceBadge,
   PageErrorBanner,
   PageLoadingPanel,
@@ -13,7 +12,6 @@ import {
   StatusLabel,
 } from '../components/StatusBadge.js';
 import type {
-  AnalyticsProvenanceMeta,
   Anomaly,
   DataSufficiencyReport,
   OperatorAction,
@@ -23,10 +21,7 @@ interface AnomaliesResponse {
   anomalies: Anomaly[];
   operatorActions: OperatorAction[];
   movementEvidence?: { sample_size: number; last_observed_utc: string | null };
-  analyticsMeta?: AnalyticsProvenanceMeta;
   dataSufficiency?: DataSufficiencyReport;
-  methodology?: { enabled: boolean; threshold: number };
-  markovSummary?: { total_transitions: number; min_required_transitions: number; learning_status: string };
 }
 
 export const AnomaliesPage: React.FC = () => {
@@ -151,72 +146,6 @@ export const AnomaliesPage: React.FC = () => {
           <Download className="w-3.5 h-3.5" aria-hidden="true" /> Export Incidents CSV
         </button>
       </div>
-
-      <details open className="group rounded-xl border border-slate-200 bg-white px-4 py-3.5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
-        <summary className="cursor-pointer flex flex-wrap items-center justify-between gap-2 text-sm font-semibold text-slate-900 focus-visible:outline-2 focus-visible:outline-[#0D597C] dark:text-slate-100">
-          <span>How anomalies are detected and evaluated</span>
-          <span className="flex flex-wrap items-center gap-2 text-xs font-normal">
-            {data?.methodology && (
-              <span className="rounded-md bg-[#EBF6FB] border border-[#B6DFEF] px-2 py-0.5 font-mono font-semibold text-[#09415B]">
-                {data.methodology.enabled ? `Alert at ≥ ${data.methodology.threshold}/100` : 'Detection paused'}
-              </span>
-            )}
-            {data?.markovSummary && (
-              <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                Markov: {data.markovSummary.total_transitions}/{data.markovSummary.min_required_transitions} transitions ({data.markovSummary.learning_status === 'ACTIVE' ? 'Active' : 'Learning'})
-              </span>
-            )}
-          </span>
-        </summary>
-
-        <div className="mt-4 space-y-4">
-          <ol className="grid list-inside list-decimal gap-3 text-xs leading-relaxed text-slate-700 dark:text-slate-300 md:grid-cols-2">
-            <li className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
-              <strong>Establish movement.</strong> After at least two non-duplicate BLE observations inside a 15s RSSI softmax window, compare the estimated zone (transition confidence ≥ 52%; top-2 gateway margin &lt; 3.5 dB flags Needs Check) and asset route against the configured workflow.
-            </li>
-            <li className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
-              <strong>Apply deterministic rules.</strong> Score Sequence Regression (90), Out-of-Sequence / Skipped Stage (88), Route Deviation (85), Repeated Zone Visit (76), Extended Dwell (&gt; zone max_dwell_sec, 65–95), and Irregular IMU Movement (accelerometer delta &gt; 4.2 m/s², 78).
-            </li>
-            <li className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
-              <strong>Score transition rarity (Markov).</strong> A first-order Laplace-smoothed Markov chain (α = 1.0) learns zone transition probabilities across Receiving, Storage, Dispatch, and Other. Rare or unseen transitions produce higher surprisal scores.
-              {data?.markovSummary && (
-                <> ({data.markovSummary.total_transitions}/{data.markovSummary.min_required_transitions} transitions recorded.)</>
-              )}
-            </li>
-            <li className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
-              <strong>Combine &amp; classify severity.</strong> When Markov is active, Composite Score = 0.55 × Markov + 0.45 × Rules (otherwise 100% Rules). Qualifying incidents (≥ {data?.methodology?.threshold ?? 60}) are classified as <strong>High (≥ 75)</strong>, <strong>Medium (45–74)</strong>, or <strong>Low (&lt; 45)</strong>.
-            </li>
-          </ol>
-
-          <div className="grid gap-2 text-[11px] sm:grid-cols-3">
-            <div className="rounded-lg border border-slate-200 px-3 py-2 dark:border-slate-800">
-              <div className="font-semibold text-slate-900 dark:text-slate-100">Grouped Validation Splits</div>
-              <div className="text-slate-600 dark:text-slate-400">Ground-truth labels grouped by day, site, or location to prevent temporal/spatial leakage across train and eval sets.</div>
-            </div>
-            <div className="rounded-lg border border-slate-200 px-3 py-2 dark:border-slate-800">
-              <div className="font-semibold text-slate-900 dark:text-slate-100">Classification &amp; Calibration Metrics</div>
-              <div className="text-slate-600 dark:text-slate-400">Precision, Recall, F1, false alerts/shift, missed-anomaly rate, Wilson 95% CIs, ECE reliability bins, and Risk-Coverage curves.</div>
-            </div>
-            <div className="rounded-lg border border-slate-200 px-3 py-2 dark:border-slate-800">
-              <div className="font-semibold text-slate-900 dark:text-slate-100">Baseline Significance &amp; Isolation</div>
-              <div className="text-slate-600 dark:text-slate-400">Exact paired McNemar test compares Markov vs. Rules-only baseline; REAL and SIMULATED datasets remain strictly isolated.</div>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3 text-xs leading-relaxed text-slate-700 dark:border-slate-800 dark:text-slate-300">
-            <p className="max-w-3xl">
-              <strong>Review &amp; auditability:</strong> Open any incident row below to inspect its exact trigger condition, component Markov/Rules scores, localization confidence, and supporting raw packets before acknowledging or resolving.
-            </p>
-            <button type="button" onClick={() => setActivePage('forecast-performance')} className="inline-flex items-center gap-1 rounded-lg bg-[#EBF6FB] border border-[#B6DFEF] px-3 py-1.5 font-semibold text-[#09415B] hover:bg-[#DCF0F9] focus-visible:outline-2 focus-visible:outline-[#0D597C]">
-              Open Forecast Performance
-            </button>
-          </div>
-        </div>
-      </details>
-
-      {data?.analyticsMeta && (
-        <AnalyticsProvenanceBar meta={data.analyticsMeta} label="Route Anomaly Detection basis" />
-      )}
 
       {error && data && <PageErrorBanner message={error} onRetry={() => void reload()} />}
 

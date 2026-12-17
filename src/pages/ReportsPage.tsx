@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { BarChart3, Download, FileText, RotateCcw } from 'lucide-react';
-import { apiFetch, exportRowsToCsv, exportRowsToPdf, formatLocalTime } from '../lib/api.js';
+import { apiFetch, exportRowsToCsv, formatLocalTime } from '../lib/api.js';
 import { getReportAnalytics, reportColumnLabel, type ReportChart, type ReportRow } from '../lib/reportCharts.js';
 import { InteractiveBarChart, SmoothAreaChart } from '../components/Charts.js';
 import { useModeData } from '../lib/useModeData.js';
@@ -101,7 +101,10 @@ export const ReportsPage: React.FC = () => {
   }), [requestKey]);
   const result = data?.requestKey === requestKey && data.result.dataMode === dataMode ? data.result : null;
   const rows = result?.rows ?? [];
-  const analytics = getReportAnalytics(reportType, rows, result?.batteryThresholds, presentation.charts);
+  const analytics = useMemo(
+    () => getReportAnalytics(reportType, result?.rows ?? [], result?.batteryThresholds, presentation.charts),
+    [reportType, result, presentation.charts],
+  );
   const chart = analytics.primary;
   const activeLabel = REPORT_TYPES.find((report) => report.id === reportType)?.label ?? reportType;
   const columns = Object.keys(rows[0] ?? {});
@@ -115,6 +118,7 @@ export const ReportsPage: React.FC = () => {
         `${rows.length} records`,
         ...filters,
       ].join(' | ');
+      const { exportRowsToPdf } = await import('../lib/reportPdf.js');
       await exportRowsToPdf(`${activeLabel} (${dataMode})`, subtitle, rows, analytics.primary, analytics.secondary, presentation);
     } catch {
       notify('error', 'The PDF could not be prepared. Try exporting it again.');

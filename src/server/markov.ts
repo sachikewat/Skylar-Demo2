@@ -93,6 +93,12 @@ function resolveLearningStatus(totalTransitions: number): MarkovLearningStatus {
 }
 
 function ensureMarkovTablesSeeded(mode: DataMode, source: DatasetSource): void {
+  const complete = db.prepare(
+    `SELECT 1 FROM markov_model_state WHERE data_mode = ? AND dataset_source = ?
+     AND (SELECT COUNT(*) FROM markov_transitions WHERE data_mode = ? AND dataset_source = ?) = ?`
+  ).get(mode, source, mode, source, MARKOV_STATES.length ** 2);
+  if (complete) return;
+
   const now = new Date().toISOString();
   const insertCell = db.prepare(`
     INSERT OR IGNORE INTO markov_transitions (from_state, to_state, transition_count, data_mode, dataset_source, updated_at_utc)
@@ -268,22 +274,15 @@ export function rebuildMarkovFromHistory(mode: DataMode): ReturnType<typeof getM
  */
 export function initializeMarkovModel(mode: DataMode): ReturnType<typeof getMarkovModelSummary> {
   const source = datasetSourceForMode(mode);
-  ensureMarkovTablesSeeded(mode, source);
 
   const stateRow = db
     .prepare('SELECT total_transitions FROM markov_model_state WHERE data_mode = ? AND dataset_source = ?')
     .get(mode, source) as { total_transitions: number } | undefined;
 
-  const historyCount = (
-    db
-      .prepare(
-        `SELECT COUNT(*) as c FROM movement_history
-         WHERE data_mode = ? AND from_zone_id IS NOT NULL AND to_zone_id IS NOT NULL`
-      )
-      .get(mode) as { c: number }
-  ).c;
-
-  if ((stateRow?.total_transitions ?? 0) === 0 && historyCount > 0) {
+  if ((stateRow?.total_transitions ?? 0) === 0 && db.prepare(
+    `SELECT 1 FROM movement_history
+     WHERE data_mode = ? AND from_zone_id IS NOT NULL AND to_zone_id IS NOT NULL LIMIT 1`
+  ).get(mode)) {
     return rebuildMarkovFromHistory(mode);
   }
 

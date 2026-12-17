@@ -23,28 +23,24 @@ export function stripMacDelimiters(id: string): string {
 }
 
 export function parseGaoTimestamp(raw: unknown): string {
-  if (raw === undefined || raw === null || raw === '') {
-    return new Date().toISOString();
-  }
-  if (typeof raw === 'number' && Number.isFinite(raw)) {
-    // Unix seconds (< 1e12) vs milliseconds (>= 1e12)
-    const ms = raw < 1e12 ? raw * 1000 : raw;
-    const d = new Date(ms);
-    return Number.isNaN(d.getTime()) ? new Date().toISOString() : d.toISOString();
-  }
+  return parseGaoTimestampOrNull(raw) ?? new Date().toISOString();
+}
+
+export function parseGaoTimestampOrNull(raw: unknown): string | null {
+  if ((typeof raw !== 'string' && typeof raw !== 'number') || String(raw).trim() === '') return null;
   const s = String(raw).trim();
-  if (/^\d+(\.\d+)?$/.test(s)) {
+  if (typeof raw === 'number' || /^\d+(\.\d+)?$/.test(s)) {
     const num = Number(s);
     const ms = num < 1e12 ? num * 1000 : num;
     const d = new Date(ms);
-    return Number.isNaN(d.getTime()) ? new Date().toISOString() : d.toISOString();
+    return Number.isNaN(d.getTime()) ? null : d.toISOString();
   }
   // Handle "YYYY-MM-DD HH:mm:ss" without explicit timezone by treating as UTC
-  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(s)
+  const normalized = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(\.\d+)?$/.test(s)
     ? `${s.replace(' ', 'T')}Z`
-    : s;
+    : s.replace(' ', 'T');
   const d = new Date(normalized);
-  return Number.isNaN(d.getTime()) ? new Date().toISOString() : d.toISOString();
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
 }
 
 function parseOptionalNumber(val: unknown): number | null {

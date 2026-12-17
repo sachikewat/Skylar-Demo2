@@ -824,6 +824,7 @@ export function runMigrations() {
     CREATE UNIQUE INDEX IF NOT EXISTS idx_uhf_dedup ON uhf_rfid_observations(epc, serialno, reader_timestamp, received_at_utc, data_mode);
     CREATE INDEX IF NOT EXISTS idx_norm_events_mode_ts ON normalized_events(data_mode, ts_utc DESC);
     CREATE INDEX IF NOT EXISTS idx_movement_mode_ts ON movement_history(data_mode, transition_ts_utc DESC);
+    CREATE INDEX IF NOT EXISTS idx_movement_mode_asset_ts ON movement_history(data_mode, asset_id, transition_ts_utc DESC, id DESC);
     CREATE INDEX IF NOT EXISTS idx_anomalies_mode_status ON anomalies(data_mode, status, detection_ts_utc DESC);
     CREATE INDEX IF NOT EXISTS idx_alerts_mode_status ON alerts(data_mode, status, created_at_utc DESC);
     CREATE INDEX IF NOT EXISTS idx_audit_mode_ts ON audit_logs(data_mode, created_at_utc DESC);
@@ -868,6 +869,8 @@ export function runMigrations() {
     CREATE INDEX IF NOT EXISTS idx_gw_zones_gw ON gateway_zones(gateway_id, data_mode);
     CREATE INDEX IF NOT EXISTS idx_raw_ble_gw_latest ON raw_ble_observations(gateway_id, data_mode, ts_utc DESC, id DESC)
       WHERE is_duplicate = 0 AND is_test_packet = 0 AND is_out_of_order = 0;
+    CREATE INDEX IF NOT EXISTS idx_raw_ble_mode_beacon_id ON raw_ble_observations(data_mode, beacon_id, id DESC)
+      WHERE is_duplicate = 0;
   `);
 
   // Backfill legacy single-zone gateways.assigned_zone_id into gateway_zones

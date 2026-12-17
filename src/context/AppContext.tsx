@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { AlertTriangle, Bell, CheckCircle2, Info, ShieldAlert, X } from 'lucide-react';
 import { ApiError, apiFetch, formatLocalTime, getApiMode, getApiToken, setApiMode, setApiToken, setOnUnauthorized } from '../lib/api.js';
 import {
@@ -100,6 +100,30 @@ interface AppContextValue {
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
+
+const storeBrowserCredential = async (id: string, password: string, name?: string) => {
+  try {
+    const win = window as unknown as {
+      PasswordCredential?: new (data: { id: string; password: string; name?: string }) => Credential;
+    };
+    if (win.PasswordCredential && navigator.credentials?.store) {
+      const cred = new win.PasswordCredential({ id, password, name });
+      await navigator.credentials.store(cred);
+    }
+  } catch {
+    // Ignore unsupported iframe/browser credential storage errors
+  }
+};
+
+const applySavedUsernamePreference = (username: string, rememberMe: boolean) => {
+  if (rememberMe) {
+    localStorage.setItem('ble_saved_username', username);
+    localStorage.setItem('ble_remember_me', '1');
+  } else {
+    localStorage.removeItem('ble_saved_username');
+    localStorage.setItem('ble_remember_me', '0');
+  }
+};
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [presentation, setPresentation] = useState(defaultPresentation);
@@ -577,31 +601,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [notify]
   );
 
-  const storeBrowserCredential = async (id: string, password: string, name?: string) => {
-    try {
-      const win = window as unknown as {
-        PasswordCredential?: new (data: { id: string; password: string; name?: string }) => Credential;
-      };
-      if (win.PasswordCredential && navigator.credentials?.store) {
-        const cred = new win.PasswordCredential({ id, password, name });
-        await navigator.credentials.store(cred);
-      }
-    } catch {
-      // Ignore unsupported iframe/browser credential storage errors
-    }
-  };
-
-  const applySavedUsernamePreference = (username: string, rememberMe: boolean) => {
-    if (rememberMe) {
-      localStorage.setItem('ble_saved_username', username);
-      localStorage.setItem('ble_remember_me', '1');
-    } else {
-      localStorage.removeItem('ble_saved_username');
-      localStorage.setItem('ble_remember_me', '0');
-    }
-  };
-
-  const login = async (username: string, password: string, rememberMe = true) => {
+  const login = useCallback(async (username: string, password: string, rememberMe = true) => {
     const res = await apiFetch<{ user: User; token: string }>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ username, password, rememberMe }),
@@ -613,12 +613,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setApiToken(res.token);
     setUser(res.user);
     setActivePage('overview');
-    refreshSimulator();
     setRefreshTick((t) => t + 1);
     notify('success', `Signed in as ${res.user.full_name} (${res.user.role_name})`);
-  };
+  }, [notify]);
 
-  const setupAdmin = async (params: { username: string; email: string; full_name: string; password: string; rememberMe?: boolean }) => {
+  const setupAdmin = useCallback(async (params: { username: string; email: string; full_name: string; password: string; rememberMe?: boolean }) => {
     const rememberMe = params.rememberMe !== false;
     const res = await apiFetch<{ user: User; token: string }>('/api/auth/setup', {
       method: 'POST',
@@ -631,12 +630,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setApiToken(res.token);
     setUser(res.user);
     setActivePage('overview');
-    refreshSimulator();
     setRefreshTick((t) => t + 1);
     notify('success', `Administrator "${res.user.username}" created and signed in.`);
-  };
+  }, [notify]);
 
-  const register = async (params: { username: string; email: string; full_name: string; password: string; rememberMe?: boolean }) => {
+  const register = useCallback(async (params: { username: string; email: string; full_name: string; password: string; rememberMe?: boolean }) => {
     const rememberMe = params.rememberMe !== false;
     const res = await apiFetch<{ user: User; token: string }>('/api/auth/register', {
       method: 'POST',
@@ -649,59 +647,64 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setApiToken(res.token);
     setUser(res.user);
     setActivePage('overview');
-    refreshSimulator();
     setRefreshTick((t) => t + 1);
     notify('success', `Account "${res.user.username}" created (${res.user.role_name}).`);
-  };
+  }, [notify]);
 
-  const logout = () => {
+  const logout = useCallback(() => {
     setApiToken(null);
     setUser(null);
     setSimulator(null);
     setOpenAlertsCount(0);
     setActivePage('overview');
     notify('info', 'Signed out of operator session.');
-  };
+  }, [notify]);
+
+  const value = useMemo<AppContextValue>(() => ({
+    presentation,
+    setPresentation,
+    dataMode,
+    requestModeSwitch,
+    activePage,
+    setActivePage,
+    settingsTab,
+    setSettingsTab,
+    openSettingsTab,
+    selectedAssetId,
+    setSelectedAssetId,
+    user,
+    authLoading,
+    login,
+    setupAdmin,
+    register,
+    logout,
+    wsConnected,
+    reconnectWs,
+    refreshTick,
+    triggerRefresh,
+    simulator,
+    refreshSimulator,
+    systemStatus,
+    refreshSystemStatus,
+    notify,
+    soundEnabled,
+    toggleSound,
+    appearance,
+    setAppearance,
+    toggleAppearance,
+    confirmAction,
+    openAlertsCount,
+    setOpenAlertsCount,
+  }), [
+    presentation, dataMode, requestModeSwitch, activePage, settingsTab, openSettingsTab,
+    selectedAssetId, user, authLoading, login, setupAdmin, register,
+    logout, wsConnected, reconnectWs, refreshTick, triggerRefresh, simulator,
+    refreshSimulator, systemStatus, refreshSystemStatus, notify, soundEnabled, toggleSound,
+    appearance, toggleAppearance, confirmAction, openAlertsCount,
+  ]);
 
   return (
-    <AppContext.Provider
-      value={{
-        presentation,
-        setPresentation,
-        dataMode,
-        requestModeSwitch,
-        activePage,
-        setActivePage,
-        settingsTab,
-        setSettingsTab,
-        openSettingsTab,
-        selectedAssetId,
-        setSelectedAssetId,
-        user,
-        authLoading,
-        login,
-        setupAdmin,
-        register,
-        logout,
-        wsConnected,
-        reconnectWs,
-        refreshTick,
-        triggerRefresh,
-        simulator,
-        refreshSimulator,
-        systemStatus,
-        refreshSystemStatus,
-        notify,
-        soundEnabled,
-        toggleSound,
-        appearance,
-        setAppearance,
-        toggleAppearance,
-        confirmAction,
-        openAlertsCount,
-        setOpenAlertsCount,
-      }}
-    >
+    <AppContext.Provider value={value}>
       {children}
 
       {/* Global Popup Notifications */}

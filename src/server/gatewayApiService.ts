@@ -15,14 +15,15 @@ import { encryptCredential, decryptCredential } from './crypto.ts';
 import {
   processObservationSync,
   getBatteryThresholds,
+  isFreshGatewayApiPacket,
   touchLiveGatewayHeartbeat,
   updateCongestionSnapshot,
   logGatewayEvent,
   type BleObservationInput,
 } from './analytics.ts';
-import { normalizeHardwareId, parseGaoTimestamp } from './gaoAdapter.ts';
+import { normalizeHardwareId, parseGaoTimestamp, parseGaoTimestampOrNull } from './gaoAdapter.ts';
 import { realtimeHub } from './realtime.ts';
-import { classifyBleSignal } from '../lib/telemetryThresholds.ts';
+import { classifyBleSignal, GATEWAY_OFFLINE_DEFAULT_SEC, getGatewayOfflineWindowSec } from '../lib/telemetryThresholds.ts';
 import type { DataMode } from '../types/index.ts';
 
 export type GatewayApiEndpointKey = 'ble_latest' | 'ble_history' | 'uhf_latest' | 'uhf_history';
@@ -64,7 +65,7 @@ export interface NormalizedBleObservation {
   rssi_dbm: number;
   timestamp: string;
   raw_timestamp: string;
-  received_at_utc: string | null;
+  received_at_utc: string;
   raw_payload: Record<string, unknown>;
   type?: number;
   vbatt_mv?: number;
@@ -79,6 +80,15 @@ export interface NormalizedBleObservation {
   data1?: string;
   nid?: string;
   sid?: string;
+  url?: string;
+  humidity?: number;
+  alarm?: number;
+  x0?: number;
+  y0?: number;
+  z0?: number;
+  accel_x?: number;
+  accel_y?: number;
+  accel_z?: number;
 }
 
 export interface NormalizedUhfObservation {
@@ -164,15 +174,13 @@ export function validateGatewayApiBaseUrl(rawUrl: string): string {
 }
 
 function optNum(v: unknown): number | undefined {
-  if (v === undefined || v === null || v === '') return undefined;
+  if (typeof v !== 'number' && (typeof v !== 'string' || !v.trim())) return undefined;
   const n = Number(v);
   return Number.isFinite(n) ? n : undefined;
 }
 
-function computeMvPercent(mv: number): number {
-  const normalizedMv = mv < 10 ? mv * 1000 : mv;
-  return Math.max(0, Math.min(100, Math.round(((normalizedMv - 2000) / 1100) * 100)));
-}
+// KSensor acceleration is reported in milligravity. The analytics engine uses m/s².
+const MS2_PER_MG = 9.80665 / 1000;
 
 function parseBleFrame(
   frameData: Record<string, unknown>,
@@ -180,41 +188,35 @@ function parseBleFrame(
 ): {
   observations: NormalizedBleObservation[];
   aliveGatewayId: string | null;
+  invalidRecords: number;
 } {
-  const rawGmac = String(frameData.gmac ?? frameData.mac ?? frameData.gateway_id ?? '').trim();
+  const gateway = frameData.gmac ?? frameData.mac ?? frameData.gateway_id;
+  const rawGmac = typeof gateway === 'string' ? gateway.trim() : '';
   const gatewayId = normalizeHardwareId(rawGmac);
   const msg = String(frameData.msg ?? '').toLowerCase();
-
-  if (msg === 'alive' && gatewayId && !Array.isArray(frameData.obj)) {
-    return { observations: [], aliveGatewayId: gatewayId };
-  }
-
   const items = Array.isArray(frameData.obj) ? frameData.obj : [];
-  if (!gatewayId || items.length === 0) {
-    return { observations: [], aliveGatewayId: msg === 'alive' && gatewayId ? gatewayId : null };
+  const receipt = parseGaoTimestampOrNull(receivedAtUtc);
+  const now = Date.now();
+  if (!gatewayId || !receipt || Date.parse(receipt) > now) {
+    return { observations: [], aliveGatewayId: null, invalidRecords: Math.max(1, items.length) };
   }
 
   const observations: NormalizedBleObservation[] = [];
   for (const rawItem of items) {
     if (!rawItem || typeof rawItem !== 'object') continue;
     const item = rawItem as Record<string, unknown>;
-    const rawDmac = String(item.dmac ?? item.mac ?? item.beacon_id ?? item.tag_id ?? '').trim();
+    const tag = item.dmac ?? item.mac ?? item.beacon_id ?? item.tag_id;
+    const rawDmac = typeof tag === 'string' ? tag.trim() : '';
     const tagId = normalizeHardwareId(rawDmac);
     const rssi = optNum(item.rssi ?? item.rssi_dbm);
     if (!tagId || rssi === undefined || rssi < -120 || rssi > 20) continue;
 
-    const rawTime = item.time ?? item.timestamp ?? item.ts_utc ?? receivedAtUtc ?? '';
-    const rawTsStr = String(rawTime).trim();
-    const isoTs = parseGaoTimestamp(rawTsStr || receivedAtUtc);
+    const rawTime = item.time ?? item.timestamp ?? item.ts_utc;
+    const isoTs = parseGaoTimestampOrNull(rawTime);
+    if (!isoTs || Date.parse(isoTs) > now) continue;
 
     const vbattMv = optNum(item.vbatt);
     const explicitBat = optNum(item.battery ?? item.battery_level);
-    const batteryPct =
-      explicitBat !== undefined
-        ? Math.max(0, Math.min(100, explicitBat))
-        : vbattMv !== undefined
-        ? computeMvPercent(vbattMv)
-        : undefined;
 
     const obs: NormalizedBleObservation = {
       tag_id: tagId,
@@ -223,8 +225,8 @@ function parseBleFrame(
       raw_gateway_id: rawGmac || gatewayId,
       rssi_dbm: rssi,
       timestamp: isoTs,
-      raw_timestamp: rawTsStr || isoTs,
-      received_at_utc: receivedAtUtc,
+      raw_timestamp: String(rawTime).trim(),
+      received_at_utc: receipt,
       raw_payload: {
         ...item,
         gmac: rawGmac,
@@ -237,7 +239,7 @@ function parseBleFrame(
     const t = optNum(item.type);
     if (t !== undefined) obs.type = t;
     if (vbattMv !== undefined) obs.vbatt_mv = vbattMv;
-    if (batteryPct !== undefined) obs.battery_pct = batteryPct;
+    if (explicitBat !== undefined && explicitBat >= 0 && explicitBat <= 100) obs.battery_pct = explicitBat;
     const temp = optNum(item.temp ?? item.temp_c);
     if (temp !== undefined) obs.temp_c = temp;
     if (typeof item.uuid === 'string' && item.uuid.trim()) obs.uuid = item.uuid.trim();
@@ -254,74 +256,53 @@ function parseBleFrame(
     if (typeof item.data1 === 'string' && item.data1.trim()) obs.data1 = item.data1.trim();
     if (typeof item.nid === 'string' && item.nid.trim()) obs.nid = item.nid.trim();
     if (typeof item.sid === 'string' && item.sid.trim()) obs.sid = item.sid.trim();
+    if (typeof item.url === 'string' && item.url.trim()) obs.url = item.url.trim();
+    for (const field of ['humidity', 'alarm', 'x0', 'y0', 'z0'] as const) {
+      const value = optNum(item[field]);
+      if (value !== undefined) obs[field] = value;
+    }
+    if (obs.type === 1 && obs.x0 !== undefined && obs.y0 !== undefined && obs.z0 !== undefined) {
+      obs.accel_x = obs.x0 * MS2_PER_MG;
+      obs.accel_y = obs.y0 * MS2_PER_MG;
+      obs.accel_z = obs.z0 * MS2_PER_MG;
+    }
 
     observations.push(obs);
   }
 
-  return { observations, aliveGatewayId: msg === 'alive' ? gatewayId : null };
+  return { observations, aliveGatewayId: msg === 'alive' ? gatewayId : null, invalidRecords: items.length - observations.length };
 }
 
-function parseBleApiResponse(
-  endpointKey: 'ble_latest' | 'ble_history',
-  json: unknown
-): {
-  observations: NormalizedBleObservation[];
-  aliveGatewayIds: string[];
-  rawRecordCount: number;
-} {
-  if (!json || typeof json !== 'object') {
-    throw new Error('Unexpected non-object JSON response');
+function parseBleApiResponse(json: unknown) {
+  if (!json || typeof json !== 'object' || Array.isArray(json)) {
+    throw new Error('Unexpected BLE API response');
   }
   const root = json as Record<string, unknown>;
-  const observations: NormalizedBleObservation[] = [];
-  const aliveGateways = new Set<string>();
-  let rawRecordCount = 0;
+  if (root.success === false) throw new Error('Upstream BLE API reported an unsuccessful response');
+  if (!Object.hasOwn(root, 'data')) throw new Error('BLE API response is missing its data envelope');
 
-  if (endpointKey === 'ble_latest') {
-    const outerData = root.data;
-    if (outerData && typeof outerData === 'object' && !Array.isArray(outerData)) {
-      const outerObj = outerData as Record<string, unknown>;
-      const recAt = typeof outerObj.received_at === 'string' ? outerObj.received_at : null;
-      const inner = outerObj.data;
-      if (inner && typeof inner === 'object' && !Array.isArray(inner)) {
-        const parsed = parseBleFrame(inner as Record<string, unknown>, recAt);
-        observations.push(...parsed.observations);
-        if (parsed.aliveGatewayId) aliveGateways.add(parsed.aliveGatewayId);
-        rawRecordCount = parsed.observations.length;
-      }
-    } else if (Array.isArray(outerData)) {
-      for (const rec of outerData) {
-        if (!rec || typeof rec !== 'object') continue;
-        const r = rec as Record<string, unknown>;
-        const recAt = typeof r.received_at === 'string' ? r.received_at : null;
-        if (r.data && typeof r.data === 'object' && !Array.isArray(r.data)) {
-          const parsed = parseBleFrame(r.data as Record<string, unknown>, recAt);
-          observations.push(...parsed.observations);
-          if (parsed.aliveGatewayId) aliveGateways.add(parsed.aliveGatewayId);
-        }
-      }
-      rawRecordCount = observations.length;
+  const observations: NormalizedBleObservation[] = [];
+  const heartbeatReceipts = new Map<string, string>();
+  let invalidRecords = 0;
+  for (const entry of Array.isArray(root.data) ? root.data : root.data == null ? [] : [root.data]) {
+    if (!entry || typeof entry !== 'object') {
+      invalidRecords += 1;
+      continue;
     }
-  } else {
-    const arr = Array.isArray(root.data) ? root.data : [];
-    for (const rec of arr) {
-      if (!rec || typeof rec !== 'object') continue;
-      const r = rec as Record<string, unknown>;
-      const recAt = typeof r.received_at === 'string' ? r.received_at : null;
-      if (r.data && typeof r.data === 'object' && !Array.isArray(r.data)) {
-        const parsed = parseBleFrame(r.data as Record<string, unknown>, recAt);
-        observations.push(...parsed.observations);
-        if (parsed.aliveGatewayId) aliveGateways.add(parsed.aliveGatewayId);
-      }
+    const envelope = entry as Record<string, unknown>;
+    const receipt = parseGaoTimestampOrNull(envelope.received_at);
+    if (!receipt || !envelope.data || typeof envelope.data !== 'object' || Array.isArray(envelope.data)) {
+      invalidRecords += 1;
+      continue;
     }
-    rawRecordCount = observations.length;
+    const parsed = parseBleFrame(envelope.data as Record<string, unknown>, String(envelope.received_at));
+    observations.push(...parsed.observations);
+    invalidRecords += parsed.invalidRecords;
+    const gateway = parsed.aliveGatewayId;
+    if (gateway && receipt > (heartbeatReceipts.get(gateway) ?? '')) heartbeatReceipts.set(gateway, receipt);
   }
 
-  return {
-    observations,
-    aliveGatewayIds: Array.from(aliveGateways),
-    rawRecordCount,
-  };
+  return { observations, heartbeatReceipts, invalidRecords };
 }
 
 function parseUhfApiResponse(
@@ -380,7 +361,7 @@ function parseUhfApiResponse(
 class GatewayApiService {
   private pollTimer: NodeJS.Timeout | null = null;
   private isRefreshing = false;
-  private initialHistorySynced = false;
+  private initialPollTimer: ReturnType<typeof setTimeout> | null = null;
 
   getConfig(): GatewayApiConfigRow {
     const row = db.prepare('SELECT * FROM gateway_api_config WHERE id = 1').get() as GatewayApiConfigRow | undefined;
@@ -593,6 +574,7 @@ class GatewayApiService {
         resp = await fetch(url, {
           method: 'GET',
           headers,
+          cache: 'no-store',
           signal: AbortSignal.timeout(Math.min(30000, Math.max(1500, cfg.timeout_ms || 10000))),
         });
         httpStatus = resp.status;
@@ -633,24 +615,18 @@ class GatewayApiService {
 
         if (parsedJson !== null) {
           if (endpointKey === 'ble_latest' || endpointKey === 'ble_history') {
-            const parsed = parseBleApiResponse(endpointKey, parsedJson);
+            const parsed = parseBleApiResponse(parsedJson);
+            if (parsed.invalidRecords > 0 && !parsed.observations.length && !parsed.heartbeatReceipts.size) {
+              throw new Error('BLE API returned packets without valid identifiers, RSSI, or timestamps');
+            }
             const ignoredGateways = new Set(getIgnoredGatewayIds());
             const activeObservations = parsed.observations.filter((o) => !isGatewayIgnored(o.gateway_id, ignoredGateways));
-            const activeAliveGateways = parsed.aliveGatewayIds.filter((gw) => !isGatewayIgnored(gw, ignoredGateways));
+            const activeAliveGateways = [...parsed.heartbeatReceipts].filter(([gw]) => !isGatewayIgnored(gw, ignoredGateways));
             recordsReceived = activeObservations.length;
-            normalizedPreview = activeObservations.slice(0, 5).map((o) => ({
-              tag_id: o.tag_id,
-              gateway_id: o.gateway_id,
-              rssi_dbm: o.rssi_dbm,
-              timestamp: o.timestamp,
-              raw_timestamp: o.raw_timestamp,
-              ...(o.type !== undefined ? { type: o.type } : {}),
-              ...(o.battery_pct !== undefined ? { battery_pct: o.battery_pct } : {}),
-              ...(o.temp_c !== undefined ? { temp_c: o.temp_c } : {}),
-              ...(o.uuid ? { uuid: o.uuid } : {}),
-              ...(o.major_id !== undefined ? { major_id: o.major_id } : {}),
-              ...(o.minor_id !== undefined ? { minor_id: o.minor_id } : {}),
-            }));
+            const latestFirst = [...activeObservations].sort((a, b) =>
+              b.received_at_utc.localeCompare(a.received_at_utc) || b.timestamp.localeCompare(a.timestamp)
+            );
+            normalizedPreview = latestFirst.slice(0, 5).map(({ raw_payload, ...packet }) => packet);
 
             if (recordsReceived === 0 && activeAliveGateways.length === 0) {
               status = 'NO DATA';
@@ -659,8 +635,8 @@ class GatewayApiService {
             }
 
             if (opts?.ingest) {
-              for (const aliveGw of activeAliveGateways) {
-                touchLiveGatewayHeartbeat(aliveGw, 'gateway-rest-api');
+              for (const [gateway, receipt] of activeAliveGateways) {
+                touchLiveGatewayHeartbeat(gateway, 'gateway-rest-api', receipt);
               }
               const ingestStats = await this.ingestBleObservations(
                 activeObservations,
@@ -672,7 +648,7 @@ class GatewayApiService {
               if (endpointKey === 'ble_latest' && activeObservations.length > 0) {
                 const byGw = new Map<string, { recAt: string; rawCount: number; tags: Set<string> }>();
                 for (const obs of activeObservations) {
-                  const recAtIso = obs.received_at_utc ? parseGaoTimestamp(obs.received_at_utc) : attemptUtc;
+                  const recAtIso = obs.received_at_utc;
                   let entry = byGw.get(obs.gateway_id);
                   if (!entry) {
                     entry = { recAt: recAtIso, rawCount: 0, tags: new Set<string>() };
@@ -683,8 +659,10 @@ class GatewayApiService {
                   entry.rawCount += 1;
                   entry.tags.add(obs.tag_id);
                 }
+                const previous = getLatestLiveTagSnapshots();
                 const updates: Record<string, LatestLiveGatewaySnapshot> = {};
                 for (const [gwId, entry] of byGw.entries()) {
+                  if (previous[gwId]?.received_at_utc > entry.recAt) continue;
                   updates[gwId] = {
                     received_at_utc: entry.recAt,
                     updated_at_utc: attemptUtc,
@@ -692,8 +670,18 @@ class GatewayApiService {
                     tag_ids: Array.from(entry.tags),
                   };
                 }
-                saveLatestLiveTagSnapshots(updates, true);
-                pruneStaleUnassignedLiveBeacons(getLatestLiveTagIds('LIVE'));
+                if (Object.keys(updates).length) {
+                  const hasFreshData = activeObservations.some((obs) =>
+                    isFreshGatewayApiPacket(obs.timestamp, obs.received_at_utc)
+                  );
+                  saveLatestLiveTagSnapshots(updates, hasFreshData && Object.keys(updates).length === byGw.size);
+                  if (hasFreshData && Object.keys(updates).length === byGw.size) {
+                    pruneStaleUnassignedLiveBeacons(getLatestLiveTagIds('LIVE'));
+                  }
+                }
+                this.updateStaleApiGatewayDiagnostics(byGw, attemptUtc);
+              } else if (endpointKey === 'ble_latest') {
+                this.updateStaleApiGatewayDiagnostics(new Map(), attemptUtc);
               }
             }
           } else {
@@ -785,6 +773,72 @@ class GatewayApiService {
     };
   }
 
+  /**
+   * Annotates cloud-polled gateways whose upstream API feed is reachable (HTTP 200)
+   * but returning stale hardware timestamps beyond the offline threshold.
+   */
+  private updateStaleApiGatewayDiagnostics(
+    latestBatchByGw: Map<string, { recAt: string; rawCount: number; tags: Set<string> }>,
+    nowIso: string
+  ): void {
+    const settingRow = db
+      .prepare("SELECT value_json FROM system_settings WHERE key = 'data.gatewayOfflineSec'")
+      .get() as { value_json: string } | undefined;
+    let globalOfflineSec = GATEWAY_OFFLINE_DEFAULT_SEC;
+    if (settingRow) {
+      try {
+        const parsed = Number(JSON.parse(settingRow.value_json));
+        if (Number.isFinite(parsed) && parsed > 0) globalOfflineSec = parsed;
+      } catch {
+        // use default
+      }
+    }
+
+    const nowMs = Date.parse(nowIso) || Date.now();
+    const apiGateways = db
+      .prepare(
+        `SELECT gateway_id, status, last_data_utc, last_heartbeat_utc, heartbeat_interval_ms
+         FROM gateways
+         WHERE data_mode = 'LIVE'
+           AND UPPER(TRIM(COALESCE(status, ''))) <> 'DISABLED'
+           AND http_endpoint IS NULL
+           AND (ip_address = 'gateway-api' OR firmware_version = 'gateway-rest-api')`
+      )
+      .all() as Array<{
+      gateway_id: string;
+      status: string;
+      last_data_utc: string | null;
+      last_heartbeat_utc: string | null;
+      heartbeat_interval_ms: number | null;
+    }>;
+
+    for (const gw of apiGateways) {
+      const upper = (gw.status || '').trim().toUpperCase();
+      if (upper === 'ONLINE') continue;
+      const batchRecAt = latestBatchByGw.get(gw.gateway_id)?.recAt ?? null;
+      const candidates = [batchRecAt, gw.last_data_utc, gw.last_heartbeat_utc]
+        .map((ts) => (ts ? Date.parse(ts) : 0))
+        .filter((ms) => Number.isFinite(ms) && ms > 0 && ms <= nowMs);
+      const newestMs = candidates.length > 0 ? Math.max(...candidates) : 0;
+      const offlineWindowSec = getGatewayOfflineWindowSec(globalOfflineSec, gw.heartbeat_interval_ms);
+      if (newestMs === 0) {
+        const msg = `Upstream Gateway API reachable (HTTP 200), but no recent packets have been received for ${gw.gateway_id}.`;
+        db.prepare(
+          "UPDATE gateways SET status = 'OFFLINE', connection_error = ? WHERE gateway_id = ? AND data_mode = 'LIVE'"
+        ).run(msg, gw.gateway_id);
+        continue;
+      }
+      const ageSec = Math.max(0, Math.round((nowMs - newestMs) / 1000));
+      if (ageSec > offlineWindowSec) {
+        const newestIso = new Date(newestMs).toISOString();
+        const msg = `Upstream Gateway API reachable (HTTP 200), but latest packet for ${gw.gateway_id} is stale (${ageSec}s old, last data ${newestIso} > ${offlineWindowSec}s threshold). Check physical gateway power/network.`;
+        db.prepare(
+          "UPDATE gateways SET status = 'OFFLINE', connection_error = ? WHERE gateway_id = ? AND data_mode = 'LIVE'"
+        ).run(msg, gw.gateway_id);
+      }
+    }
+  }
+
   private async ingestBleObservations(
     observations: NormalizedBleObservation[],
     endpointKey: 'ble_latest' | 'ble_history'
@@ -799,10 +853,11 @@ class GatewayApiService {
 
     let inserted = 0;
     let skipped = 0;
+    let hasCurrentObservations = false;
     const seenInBatch = new Set<string>();
     const ignoredGateways = new Set(getIgnoredGatewayIds());
     const distinct = sorted.filter((obs) => {
-      const key = JSON.stringify([obs.tag_id, obs.gateway_id, obs.timestamp, obs.rssi_dbm]);
+      const key = JSON.stringify([obs.tag_id, obs.gateway_id, obs.timestamp, obs.rssi_dbm, obs.type ?? null]);
       if (isGatewayIgnored(obs.gateway_id, ignoredGateways) || seenInBatch.has(key)) {
         skipped += 1;
         return false;
@@ -822,6 +877,7 @@ class GatewayApiService {
           skipped += 1;
         } else {
           inserted += 1;
+          if (result.status !== 'historical_observation') hasCurrentObservations = true;
         }
         index += 1;
       } while (index < inputs.length && performance.now() < deadline);
@@ -830,15 +886,16 @@ class GatewayApiService {
 
     for (let offset = 0; offset < distinct.length; offset += blockSize) {
       const block = distinct.slice(offset, offset + blockSize);
-      const values = block.map((_, index) => `(${index}, CAST(? AS TEXT), CAST(? AS TEXT), CAST(? AS TEXT), CAST(? AS DOUBLE PRECISION))`).join(', ');
+      const values = block.map((_, index) => `(${index}, CAST(? AS TEXT), CAST(? AS TEXT), CAST(? AS TEXT), CAST(? AS DOUBLE PRECISION), CAST(? AS INTEGER))`).join(', ');
       const recorded = db.prepare(
-        `WITH incoming(packet_index, beacon_id, gateway_id, ts_utc, rssi_dbm) AS (VALUES ${values})
+        `WITH incoming(packet_index, beacon_id, gateway_id, ts_utc, rssi_dbm, tag_type) AS (VALUES ${values})
          SELECT packet_index FROM incoming i WHERE EXISTS (
            SELECT 1 FROM raw_ble_observations r WHERE r.data_mode = 'LIVE'
              AND r.beacon_id = i.beacon_id AND r.gateway_id = i.gateway_id
              AND r.ts_utc = i.ts_utc AND r.rssi_dbm = i.rssi_dbm
+             AND (r.tag_type = i.tag_type OR (r.tag_type IS NULL AND i.tag_type IS NULL))
          )`
-      ).all(...block.flatMap((obs) => [obs.tag_id, obs.gateway_id, obs.timestamp, obs.rssi_dbm])) as Array<{ packet_index: number }>;
+      ).all(...block.flatMap((obs) => [obs.tag_id, obs.gateway_id, obs.timestamp, obs.rssi_dbm, obs.type ?? null])) as Array<{ packet_index: number }>;
       const alreadyRecorded = new Set(recorded.map((row) => row.packet_index));
 
       if (recorded.length > 0) {
@@ -871,6 +928,9 @@ class GatewayApiService {
           raw_timestamp: obs.raw_timestamp,
           rssi_dbm: obs.rssi_dbm,
           temp_c: obs.temp_c ?? null,
+          accel_x: obs.accel_x ?? null,
+          accel_y: obs.accel_y ?? null,
+          accel_z: obs.accel_z ?? null,
           battery: obs.battery_pct ?? null,
           uuid: obs.uuid ?? null,
           major: obs.major_id ?? null,
@@ -896,7 +956,7 @@ class GatewayApiService {
     }
 
     if (inserted > 0) {
-      updateCongestionSnapshot('LIVE');
+      if (hasCurrentObservations) updateCongestionSnapshot('LIVE');
       realtimeHub.broadcast(
         'telemetry:updated',
         { source: endpointKey, inserted, skipped },
@@ -956,7 +1016,8 @@ class GatewayApiService {
     if (!cfg.auto_poll_enabled) return;
 
     // Initial sync shortly after boot without blocking startup (BLE Latest API only)
-    setTimeout(() => {
+    this.initialPollTimer = setTimeout(() => {
+      this.initialPollTimer = null;
       this.refreshAllEndpoints(false).catch(() => {});
     }, 1500);
 
@@ -968,6 +1029,10 @@ class GatewayApiService {
   }
 
   stopPolling() {
+    if (this.initialPollTimer) {
+      clearTimeout(this.initialPollTimer);
+      this.initialPollTimer = null;
+    }
     if (this.pollTimer) {
       clearInterval(this.pollTimer);
       this.pollTimer = null;

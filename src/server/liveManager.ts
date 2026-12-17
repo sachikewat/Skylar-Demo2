@@ -13,6 +13,8 @@ import {
 import { normalizeGaoIngestion } from './gaoAdapter.ts';
 import { realtimeHub } from './realtime.ts';
 import { getSystemStatusSummary } from './statusService.ts';
+import { gatewayApiService } from './gatewayApiService.ts';
+import { GATEWAY_OFFLINE_DEFAULT_SEC, getGatewayOfflineWindowSec } from '../lib/telemetryThresholds.ts';
 
 interface LiveGatewayRow {
   id: number;
@@ -35,6 +37,7 @@ interface LiveGatewayRow {
   last_data_utc: string | null;
   last_success_utc: string | null;
   last_error_utc: string | null;
+  firmware_version?: string | null;
   auto_reconnect: number;
 }
 
@@ -204,6 +207,82 @@ class LiveGatewayManager {
     return headers;
   }
 
+  private isApiManagedGateway(gw: Pick<LiveGatewayRow, 'ip_address' | 'firmware_version'>): boolean {
+    return gw.ip_address === 'gateway-api' || gw.firmware_version === 'gateway-rest-api';
+  }
+
+  private async verifyApiManagedGateway(
+    gatewayId: string,
+    gw: LiveGatewayRow,
+    mode: 'test' | 'connect'
+  ): Promise<{ ok: boolean; status: string; latencyMs: number; message: string }> {
+    const start = Date.now();
+    const apiResult = await gatewayApiService.fetchAndProcessEndpoint('ble_latest', { ingest: true });
+    const refreshed = db
+      .prepare(
+        "SELECT status, last_heartbeat_utc, last_data_utc, heartbeat_interval_ms, connection_error FROM gateways WHERE gateway_id = ? AND data_mode = 'LIVE'"
+      )
+      .get(gatewayId) as
+      | (Pick<LiveGatewayRow, 'status' | 'last_heartbeat_utc' | 'last_data_utc' | 'heartbeat_interval_ms'> & {
+          connection_error: string | null;
+        })
+      | undefined;
+    const latencyMs = apiResult.response_time_ms || Date.now() - start;
+    const offlineWindowSec = getGatewayOfflineWindowSec(
+      this.getSettingNumber('data.gatewayOfflineSec', GATEWAY_OFFLINE_DEFAULT_SEC),
+      refreshed?.heartbeat_interval_ms ?? gw.heartbeat_interval_ms
+    );
+    const latestMs = Math.max(
+      refreshed?.last_heartbeat_utc ? new Date(refreshed.last_heartbeat_utc).getTime() : 0,
+      refreshed?.last_data_utc ? new Date(refreshed.last_data_utc).getTime() : 0
+    );
+    const ageSec = latestMs > 0 ? Math.max(0, Math.round((Date.now() - latestMs) / 1000)) : null;
+
+    if (ageSec !== null && ageSec <= offlineWindowSec && refreshed?.status.toUpperCase() === 'ONLINE') {
+      const msg =
+        mode === 'connect'
+          ? `Gateway ${gatewayId} ONLINE (fresh telemetry received via Gateway API ${ageSec}s ago).`
+          : `Gateway API poll succeeded — fresh telemetry received ${ageSec}s ago.`;
+      logGatewayEvent({
+        gatewayId,
+        eventType: mode === 'connect' ? 'GATEWAY_API_ONLINE' : 'TEST_CONNECTION',
+        status: 'ONLINE',
+        message: msg,
+        latencyMs,
+        dataMode: 'LIVE',
+      });
+      if (mode === 'connect') {
+        realtimeHub.broadcast('gateway:status', { gateway_id: gatewayId, status: 'ONLINE' }, 'LIVE');
+      }
+      return { ok: true, status: 'ONLINE', latencyMs, message: msg };
+    }
+
+    const nextStatus = apiResult.last_error ? 'ERROR' : 'OFFLINE';
+    const msg =
+      apiResult.last_error ||
+      refreshed?.connection_error ||
+      `Upstream Gateway API returned ${apiResult.status}, but no fresh telemetry is available for ${gatewayId}.`;
+    if (mode === 'connect') {
+      db.prepare("UPDATE gateways SET status = ?, connection_error = ? WHERE gateway_id = ? AND data_mode = 'LIVE'")
+        .run(nextStatus, msg, gatewayId);
+      realtimeHub.broadcast('gateway:status', { gateway_id: gatewayId, status: nextStatus }, 'LIVE');
+    }
+    logGatewayEvent({
+      gatewayId,
+      eventType: mode === 'connect' ? (apiResult.last_error ? 'GATEWAY_API_ERROR' : 'GATEWAY_API_STALE') : 'TEST_CONNECTION',
+      status: mode === 'connect' ? nextStatus : refreshed?.status || nextStatus,
+      message: msg,
+      latencyMs,
+      dataMode: 'LIVE',
+    });
+    return {
+      ok: false,
+      status: mode === 'connect' ? nextStatus : refreshed?.status || nextStatus,
+      latencyMs,
+      message: msg,
+    };
+  }
+
   async testConnection(gatewayId: string): Promise<{ ok: boolean; status: string; latencyMs: number; message: string }> {
     const gw = db
       .prepare("SELECT * FROM gateways WHERE gateway_id = ? AND data_mode = 'LIVE'")
@@ -225,6 +304,10 @@ class LiveGatewayManager {
     }
 
     if (gw.protocol === 'HTTP_REST' && !gw.http_endpoint) {
+      if (this.isApiManagedGateway(gw)) {
+        return this.verifyApiManagedGateway(gatewayId, gw, 'test');
+      }
+
       const latestMs = Math.max(
         gw.last_heartbeat_utc ? new Date(gw.last_heartbeat_utc).getTime() : 0,
         gw.last_data_utc ? new Date(gw.last_data_utc).getTime() : 0
@@ -562,6 +645,11 @@ class LiveGatewayManager {
 
     if (gw.protocol === 'HTTP_REST') {
       if (!gw.http_endpoint) {
+        if (this.isApiManagedGateway(gw)) {
+          const outcome = await this.verifyApiManagedGateway(gatewayId, gw, 'connect');
+          return { status: outcome.status, message: outcome.message };
+        }
+
         // Honest state: HTTP Push listener is active, but stays CONNECTING until physical gateway sends real packet/heartbeat
         const latestMs = Math.max(
           gw.last_heartbeat_utc ? new Date(gw.last_heartbeat_utc).getTime() : 0,

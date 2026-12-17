@@ -1,11 +1,10 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { lazy, Suspense, useEffect, useState, useCallback } from 'react';
 import { Router, Package, X, Plus, RefreshCw, Radio, Globe, Code2, AlertTriangle } from 'lucide-react';
 import { apiFetch, formatDuration, formatLocalTime, formatRelativeAge } from '../lib/api.js';
 import { useApp } from '../context/AppContext.js';
 import { PageErrorBanner, StatusLabel } from '../components/StatusBadge.js';
 import { useModeData } from '../lib/useModeData.js';
 import { hasPermission } from '../lib/permissions.js';
-import { Warehouse3DView } from '../components/Warehouse3DView.js';
 import type {
   Asset,
   Beacon,
@@ -16,6 +15,8 @@ import type {
   SystemStatusSummary,
   Zone,
 } from '../types/index.js';
+
+const Warehouse3DView = lazy(() => import('../components/Warehouse3DView.js').then((m) => ({ default: m.Warehouse3DView })));
 
 interface AssetDetailPayload {
   asset: Asset & { expected_sequence?: string[] };
@@ -165,17 +166,19 @@ function WarehouseView({ zones, gateways, assets, dataMode, selectedAssetId, onS
         </div>
       </div>
 
-      <Warehouse3DView
-        zones={ordered}
-        gateways={gateways}
-        assets={sortedAssets}
-        dataMode={dataMode}
-        selectedAssetId={selectedAssetId}
-        focusedZoneId={focusedZoneId}
-        onSelectAsset={onSelect}
-        onSelectZone={setFocusedZoneId}
-        onOpenZoneModal={onOpenZoneModal}
-      />
+      <Suspense fallback={<div className="h-52 rounded-xl bg-[#EBF6FB] motion-safe:animate-pulse" aria-label="Loading warehouse map" />}>
+        <Warehouse3DView
+          zones={ordered}
+          gateways={gateways}
+          assets={sortedAssets}
+          dataMode={dataMode}
+          selectedAssetId={selectedAssetId}
+          focusedZoneId={focusedZoneId}
+          onSelectAsset={onSelect}
+          onSelectZone={setFocusedZoneId}
+          onOpenZoneModal={onOpenZoneModal}
+        />
+      </Suspense>
 
       {/* Footer Legend & Unconfirmed Assets */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2 text-xs text-slate-600">

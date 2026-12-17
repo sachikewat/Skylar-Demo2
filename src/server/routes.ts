@@ -578,10 +578,13 @@ export function createApiRouter() {
       .all(mode);
 
     const activeAssets = assets.filter((a) => a.last_seen_utc !== null);
-    const zoneCounts: Record<string, number> = {};
-    for (const z of zones) {
-      zoneCounts[String(z.name)] = assets.filter((a) => a.current_zone_id === z.id).length;
+    const assetsByZone = new Map<unknown, typeof assets>();
+    for (const asset of assets) {
+      const list = assetsByZone.get(asset.current_zone_id);
+      if (list) list.push(asset);
+      else assetsByZone.set(asset.current_zone_id, [asset]);
     }
+    const zoneCounts = Object.fromEntries(zones.map((z) => [String(z.name), assetsByZone.get(z.id)?.length ?? 0]));
 
     const avgDwellSec =
       assets.length > 0
@@ -595,12 +598,22 @@ export function createApiRouter() {
 
     // Calculate historical dwell for all zones in one database round trip.
     const historicalDwell = db.prepare(
-      `SELECT from_zone_id, AVG(dwell_in_prev_sec) as avg_d FROM movement_history
+      `SELECT from_zone_id, AVG(dwell_in_prev_sec) as avg_d,
+              COUNT(*) as sample_size, MIN(transition_ts_utc) as min_ts, MAX(transition_ts_utc) as max_ts
+       FROM movement_history
        WHERE data_mode = ? AND dwell_in_prev_sec > 0 GROUP BY from_zone_id`
-    ).all(mode) as Array<{ from_zone_id: number | null; avg_d: number }>;
+    ).all(mode) as Array<{ from_zone_id: number | null; avg_d: number; sample_size: number; min_ts: string; max_ts: string }>;
     const dwellAverageByZone = new Map(historicalDwell.map((row) => [row.from_zone_id, row.avg_d]));
+    const dwellRowStats: { sample_size: number; min_ts: string | null; max_ts: string | null } = {
+      sample_size: 0, min_ts: null, max_ts: null,
+    };
+    for (const row of historicalDwell) {
+      dwellRowStats.sample_size += Number(row.sample_size);
+      if (!dwellRowStats.min_ts || row.min_ts < dwellRowStats.min_ts) dwellRowStats.min_ts = row.min_ts;
+      if (!dwellRowStats.max_ts || row.max_ts > dwellRowStats.max_ts) dwellRowStats.max_ts = row.max_ts;
+    }
     const dwellByZone = zones.map((z) => {
-      const currInZone = assets.filter((a) => a.current_zone_id === z.id);
+      const currInZone = assetsByZone.get(z.id) ?? [];
       const currAvg =
         currInZone.length > 0
           ? currInZone.reduce((s, a) => {
@@ -705,14 +718,6 @@ export function createApiRouter() {
     const dataSource = mode === 'DEMO' ? 'SIMULATED' : 'REAL';
 
     // Exact server-computed provenance metadata from the actual rows used
-    const dwellRowStats = db
-      .prepare(
-        `SELECT COUNT(*) as sample_size, MIN(transition_ts_utc) as min_ts, MAX(transition_ts_utc) as max_ts
-         FROM movement_history
-         WHERE data_mode = ? AND dwell_in_prev_sec > 0`
-      )
-      .get(mode) as { sample_size: number; min_ts: string | null; max_ts: string | null };
-
     const activeDwellAssets = assets.filter((a) => a.current_zone_id !== null && a.zone_entered_at_utc !== null);
     const dwellSampleSize = dwellRowStats.sample_size > 0 ? dwellRowStats.sample_size : activeDwellAssets.length;
     const dwellWindowStart =
@@ -1357,28 +1362,39 @@ export function createApiRouter() {
   router.get('/zones', (req: AuthedRequest, res: Response) => {
     const mode = getDataMode(req);
     const zones = db.prepare('SELECT * FROM zones WHERE data_mode = ? ORDER BY zone_code ASC').all(mode) as Array<Record<string, unknown>>;
+    const gatewayRows = db.prepare(
+      `SELECT zone_id, gateway_id FROM gateway_zones WHERE data_mode = ?
+       UNION
+       SELECT assigned_zone_id, gateway_id FROM gateways WHERE data_mode = ? AND assigned_zone_id IS NOT NULL
+       ORDER BY gateway_id ASC`
+    ).all(mode, mode) as Array<{ zone_id: number; gateway_id: string }>;
+    const assetRows = db.prepare(
+      'SELECT current_zone_id, asset_id FROM assets WHERE data_mode = ? AND current_zone_id IS NOT NULL'
+    ).all(mode) as Array<{ current_zone_id: number; asset_id: string }>;
+    const gatewaysByZone = new Map<number, string[]>();
+    for (const row of gatewayRows) {
+      const ids = gatewaysByZone.get(row.zone_id);
+      if (ids) ids.push(row.gateway_id);
+      else gatewaysByZone.set(row.zone_id, [row.gateway_id]);
+    }
+    const assetsByZone = new Map<number, string[]>();
+    for (const row of assetRows) {
+      const ids = assetsByZone.get(row.current_zone_id);
+      if (ids) ids.push(row.asset_id);
+      else assetsByZone.set(row.current_zone_id, [row.asset_id]);
+    }
     const enriched = zones.map((z) => {
-      const gws = db
-        .prepare(
-          `SELECT DISTINCT gateway_id FROM (
-             SELECT gateway_id FROM gateway_zones WHERE zone_id = ? AND data_mode = ?
-             UNION
-             SELECT gateway_id FROM gateways WHERE assigned_zone_id = ? AND data_mode = ?
-           ) ORDER BY gateway_id ASC`
-        )
-        .all(z.id, mode, z.id, mode) as Array<{ gateway_id: string }>;
-      const assets = db
-        .prepare('SELECT asset_id FROM assets WHERE current_zone_id = ? AND data_mode = ?')
-        .all(z.id, mode) as Array<{ asset_id: string }>;
+      const gws = gatewaysByZone.get(Number(z.id)) ?? [];
+      const assets = assetsByZone.get(Number(z.id)) ?? [];
       return {
         ...z,
-        gateways: gws.map((g) => g.gateway_id),
+        gateways: gws,
         gateway_count: gws.length,
         asset_count: assets.length,
-        assets: assets.map((a) => a.asset_id),
+        assets,
       };
     });
-    res.json({ zones: enriched });
+    res.vary('Authorization').vary('X-Data-Mode').set('Cache-Control', 'private, no-cache').json({ zones: enriched });
   });
 
   router.post('/zones', requirePermission('write:zones'), (req: AuthedRequest, res: Response) => {
@@ -2324,16 +2340,16 @@ export function createApiRouter() {
     // P1 Modular Asset Utilization & Route Recommendations
     const assets = db
       .prepare(
-        `SELECT a.*, z.name as current_zone_name FROM assets a
+        `SELECT a.*, z.name as current_zone_name,
+                (SELECT COUNT(*) FROM movement_history m WHERE m.asset_id = a.asset_id AND m.data_mode = a.data_mode) as move_count
+         FROM assets a
          LEFT JOIN zones z ON z.id = a.current_zone_id
          WHERE a.data_mode = ?`
       )
       .all(mode) as Array<Record<string, unknown>>;
 
     const utilization = assets.map((a) => {
-      const moveCount = (
-        db.prepare('SELECT COUNT(*) as c FROM movement_history WHERE asset_id = ? AND data_mode = ?').get(a.asset_id, mode) as { c: number }
-      ).c;
+      const moveCount = Number(a.move_count);
       const enteredMs = a.zone_entered_at_utc ? new Date(String(a.zone_entered_at_utc)).getTime() : 0;
       const dwell = enteredMs > 0 ? Math.round((Date.now() - enteredMs) / 1000) : 0;
       const status = dwell > 450 && a.current_zone_name !== 'Dispatch' ? 'Idle / Bottlenecked' : moveCount >= 4 ? 'High Utilization' : 'Balanced';
@@ -2846,7 +2862,8 @@ export function createApiRouter() {
   router.get('/settings/presentation', (_req, res) => {
     const row = db.prepare('SELECT value_json FROM system_settings WHERE key = ?').get(presentationKey) as
       { value_json: string } | undefined;
-    res.json({ presentation: readPresentation(row ? JSON.parse(row.value_json) : null) ?? defaultPresentation });
+    res.vary('Authorization').set('Cache-Control', 'private, no-cache')
+      .json({ presentation: readPresentation(row ? JSON.parse(row.value_json) : null) ?? defaultPresentation });
   });
 
   const retentionTables = [

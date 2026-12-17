@@ -311,11 +311,13 @@ export function recordRejectedPacket(params: {
   }
 }
 
-export function touchLiveGatewayHeartbeat(rawGatewayId: string, firmwareVersion?: string) {
+export function touchLiveGatewayHeartbeat(rawGatewayId: string, firmwareVersion?: string, sourceReceipt?: string) {
   if (isGatewayIgnored(rawGatewayId)) {
     return rawGatewayId;
   }
-  const receivedAtUtc = new Date().toISOString();
+  const now = Date.now();
+  if (sourceReceipt && !isFreshGatewayApiPacket(sourceReceipt, sourceReceipt, now)) return rawGatewayId;
+  const receivedAtUtc = sourceReceipt ?? new Date(now).toISOString();
   let gw = resolveGatewayRow(rawGatewayId, 'LIVE');
   if (!gw) {
     const res = db
@@ -368,6 +370,14 @@ export async function processObservation(input: BleObservationInput, dataMode: D
   return processObservationSync(input, dataMode);
 }
 
+export function isFreshGatewayApiPacket(observedAt: string, receivedAt: string, now = Date.now()): boolean {
+  const limitMs = Math.max(60, getSetting<number>('data.gatewayOfflineSec', GATEWAY_OFFLINE_DEFAULT_SEC) * 2) * 1000;
+  return [observedAt, receivedAt].every((stamp) => {
+    const age = now - Date.parse(stamp);
+    return age >= 0 && age <= limitMs;
+  });
+}
+
 export function processObservationSync(input: BleObservationInput, dataMode: DataMode) {
   if (!input.beacon_id || !input.gateway_id || !input.ts_utc || typeof input.rssi_dbm !== 'number') {
     throw new Error('Observation requires beacon_id, gateway_id, ts_utc, and numeric rssi_dbm');
@@ -396,9 +406,10 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
       .prepare(
         `SELECT id FROM raw_ble_observations
          WHERE beacon_id = ? AND gateway_id = ? AND ts_utc = ? AND rssi_dbm = ? AND data_mode = ?
+           AND (tag_type = ? OR (tag_type IS NULL AND ? IS NULL))
          LIMIT 1`
       )
-      .get(input.beacon_id, effectiveGatewayId, tsUtc, input.rssi_dbm, dataMode) as { id: number } | undefined;
+      .get(input.beacon_id, effectiveGatewayId, tsUtc, input.rssi_dbm, dataMode, input.tag_type ?? null, input.tag_type ?? null) as { id: number } | undefined;
     if (exactMatch) {
       return { status: 'already_recorded', beacon_id: input.beacon_id };
     }
@@ -407,18 +418,19 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
   // 1. Check duplicate & out-of-order
   const lastObs = db
     .prepare(
-      `SELECT ts_utc, rssi_dbm FROM raw_ble_observations
+      `SELECT ts_utc, rssi_dbm, tag_type FROM raw_ble_observations
        WHERE beacon_id = ? AND gateway_id = ? AND data_mode = ?
        ORDER BY ts_utc DESC LIMIT 1`
     )
-    .get(input.beacon_id, effectiveGatewayId, dataMode) as { ts_utc: string; rssi_dbm: number } | undefined;
+    .get(input.beacon_id, effectiveGatewayId, dataMode) as { ts_utc: string; rssi_dbm: number; tag_type: number | null } | undefined;
 
   let isDuplicate = 0;
   let isOutOfOrder = 0;
   let missingPacketsEst = 0;
   if (lastObs) {
     const diffMs = parsedTs.getTime() - new Date(lastObs.ts_utc).getTime();
-    if (Math.abs(diffMs) <= dedupWindowMs && lastObs.rssi_dbm === input.rssi_dbm) {
+    if (Math.abs(diffMs) <= dedupWindowMs && lastObs.rssi_dbm === input.rssi_dbm &&
+        (input.source !== 'gateway-rest-api' || lastObs.tag_type === (input.tag_type ?? null))) {
       isDuplicate = 1;
     } else if (diffMs < 0) {
       isOutOfOrder = 1;
@@ -485,7 +497,12 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
   const globalOfflineSec = getSetting<number>('data.gatewayOfflineSec', GATEWAY_OFFLINE_DEFAULT_SEC);
   const newestObsMs = Math.max(parsedTs.getTime(), new Date(receivedAtUtc).getTime());
   const obsAgeSec = Math.max(0, (Date.now() - newestObsMs) / 1000);
-  const isFreshLivePacket = !input.is_historical_backfill || obsAgeSec <= Math.max(60, globalOfflineSec * 2);
+  const freshnessLimitSec = Math.max(60, globalOfflineSec * 2);
+  const fromGatewayApi = dataMode === 'LIVE' && input.source === 'gateway-rest-api';
+  const isFreshLivePacket =
+    fromGatewayApi
+      ? isFreshGatewayApiPacket(tsUtc, receivedAtUtc)
+      : !input.is_historical_backfill || obsAgeSec <= freshnessLimitSec;
   const liveGwStatus = isFreshLivePacket ? 'ONLINE' : 'OFFLINE';
 
   // 2. Ensure gateway exists (for LIVE ingestion, auto-register on physical packets; never mark physical gateway ONLINE solely from a UI test packet)
@@ -500,7 +517,7 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
         `Live Gateway ${effectiveGatewayId}`,
         input.source_endpoint ? 'gateway-api' : 'auto-discovered',
         liveGwStatus,
-        isFreshLivePacket ? nowUtc : receivedAtUtc,
+        isFreshLivePacket && !fromGatewayApi ? nowUtc : receivedAtUtc,
         tsUtc,
         receivedAtUtc,
         input.rssi_dbm,
@@ -548,7 +565,7 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
         db.prepare(
           `UPDATE gateways
            SET status = 'ONLINE',
-               last_heartbeat_utc = ?,
+               last_heartbeat_utc = CASE WHEN last_heartbeat_utc IS NULL OR last_heartbeat_utc < ? THEN ? ELSE last_heartbeat_utc END,
                last_data_utc = CASE WHEN last_data_utc IS NULL OR last_data_utc < ? THEN ? ELSE last_data_utc END,
                last_success_utc = ?,
                last_rssi = ?,
@@ -556,7 +573,7 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
                obs_per_min = ?,
                connection_error = NULL
            WHERE gateway_id = ? AND data_mode = 'LIVE'`
-        ).run(nowUtc, tsUtc, tsUtc, receivedAtUtc, input.rssi_dbm, obsCount, effectiveGatewayId);
+        ).run(fromGatewayApi ? receivedAtUtc : nowUtc, fromGatewayApi ? receivedAtUtc : nowUtc, tsUtc, tsUtc, receivedAtUtc, input.rssi_dbm, obsCount, effectiveGatewayId);
         if (prevUpper !== 'ONLINE') {
           logGatewayEvent({
             gatewayId: effectiveGatewayId,
@@ -594,8 +611,8 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
 
   // 3. Ensure beacon exists & update health
   const beacon = db
-    .prepare('SELECT status, battery_level FROM beacons WHERE beacon_id = ? AND data_mode = ?')
-    .get(input.beacon_id, dataMode) as { status: string; battery_level: number | null } | undefined;
+    .prepare('SELECT status, battery_level, last_seen_utc FROM beacons WHERE beacon_id = ? AND data_mode = ?')
+    .get(input.beacon_id, dataMode) as { status: string; battery_level: number | null; last_seen_utc: string | null } | undefined;
 
   const batteryThresholds = getBatteryThresholds();
   const signalStatus = classifyBleSignal(input.rssi_dbm);
@@ -626,7 +643,7 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
         dataMode,
         receivedAtUtc
       );
-  } else {
+  } else if (!fromGatewayApi || !beacon.last_seen_utc || tsUtc >= beacon.last_seen_utc) {
     const nextBattery = input.battery !== undefined && input.battery !== null ? input.battery : beacon.battery_level;
     const nextStatus =
       beacon.status === 'Maintenance' || beacon.status === 'Retired'
@@ -637,6 +654,7 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
 
     db.prepare(
       `UPDATE beacons SET battery_level = COALESCE(?, battery_level), status = ?, last_seen_utc = ?, signal_status = ?, last_rssi = ?,
+       imu_available = CASE WHEN ? = 1 THEN 1 ELSE imu_available END,
        last_accel_x = COALESCE(?, last_accel_x), last_accel_y = COALESCE(?, last_accel_y), last_accel_z = COALESCE(?, last_accel_z),
        last_temp_c = COALESCE(?, last_temp_c)
        WHERE beacon_id = ? AND data_mode = ?`
@@ -646,6 +664,7 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
       tsUtc,
       signalStatus,
       input.rssi_dbm,
+      imuAvailable,
       input.accel_x ?? null,
       input.accel_y ?? null,
       input.accel_z ?? null,
@@ -653,6 +672,10 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
       input.beacon_id,
       dataMode
     );
+  }
+
+  if (fromGatewayApi && (!isFreshLivePacket || isOutOfOrder)) {
+    return { status: 'historical_observation', beacon_id: input.beacon_id };
   }
 
   if (needsBattery && !input.is_test_packet && !isOutOfOrder && !input.is_historical_backfill) {
@@ -1000,12 +1023,8 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
     let markovUsed = false;
     let markovAbstention: string | null = null;
 
-    if (isZoneChanged && prevZone) {
-      const markovEval = scoreMarkovTransition(
-        dataMode,
-        prevZone.zone_type || prevZone.name,
-        nowZone.zone_type || nowZone.name
-      );
+    if (isZoneChanged && prevZone && preScoreMarkov) {
+      const markovEval = preScoreMarkov;
       markovAbstention = markovEval.abstention_reason;
 
       const markovDetailText = markovEval.ready

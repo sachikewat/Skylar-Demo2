@@ -22,21 +22,13 @@ import { useApp } from '../context/AppContext.js';
 import { PageErrorBanner, PageLoadingPanel, StatusLabel } from '../components/StatusBadge.js';
 import { useModeData } from '../lib/useModeData.js';
 import { hasPermission } from '../lib/permissions.js';
-import {
-  BLE_SIGNAL_DBM,
-  GATEWAY_HEARTBEAT_MIN_SEC,
-  GATEWAY_HEARTBEAT_MULTIPLIER,
-  GATEWAY_RSSI_MARGIN_DB,
-  ZONE_SIGNAL_WINDOW_SEC,
-  ZONE_TRANSITION_CONFIDENCE,
-  classifyBleSignal,
-} from '../lib/telemetryThresholds.js';
+import { classifyBleSignal } from '../lib/telemetryThresholds.js';
 import type { Gateway, GatewayConnectionLog, GatewayProtocol, Zone } from '../types/index.js';
 
 type HardwarePreset = 'gao_http' | 'gao_mqtt' | 'gao_ws' | 'custom';
 
 export const GatewaysPage: React.FC = () => {
-  const { dataMode, refreshTick, notify, confirmAction, user, systemStatus, setActivePage } = useApp();
+  const { dataMode, refreshTick, notify, confirmAction, user, systemStatus } = useApp();
   const connectivity = systemStatus?.data_mode === dataMode ? systemStatus : null;
   const offlineThresholds = new Map(connectivity?.gateways.map((gateway) => [gateway.gateway_id, gateway.offline_threshold_sec]));
   const canManageGateways = hasPermission(user, 'write:gateways');
@@ -484,50 +476,6 @@ export const GatewaysPage: React.FC = () => {
           </span>
         )}
       </div>
-
-      <section aria-labelledby="gateway-thresholds" className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 id="gateway-thresholds" className="text-sm font-semibold text-slate-900 dark:text-slate-100">Gateway detection thresholds</h2>
-            <p className="text-xs text-slate-600 dark:text-slate-400">Active connectivity, freshness, RSSI quality, and zone-localization cutoffs applied to incoming BLE telemetry.</p>
-          </div>
-          <button
-            type="button"
-            onClick={() => setActivePage('settings')}
-            className="inline-flex items-center gap-1 rounded-lg border border-[#B6DFEF] bg-[#EBF6FB] px-2.5 py-1.5 text-xs font-semibold text-[#09415B] hover:bg-[#DCF0F9] focus-visible:outline-2 focus-visible:outline-[#0D597C]"
-          >
-            Configure Timeouts
-          </button>
-        </div>
-        <div className="mt-3 grid gap-3 text-xs sm:grid-cols-2 xl:grid-cols-4">
-          <div className="rounded-lg border border-slate-200/80 bg-slate-50 p-3 dark:border-slate-700 dark:bg-slate-800">
-            <div className="font-semibold text-slate-900 dark:text-slate-100">BLE data freshness</div>
-            <div className="my-1 text-lg font-bold font-mono tabular-nums text-[#0D597C]">{connectivity ? `≤ ${connectivity.stale_threshold_sec}s` : '≤ 30s'}</div>
-            <p className="text-slate-600 dark:text-slate-300">In Live mode, both the observation and receipt times must be recent. A connected gateway with stale or missing data is Degraded.</p>
-          </div>
-          <div className="rounded-lg border border-slate-200/80 bg-slate-50 p-3 dark:border-slate-700 dark:bg-slate-800">
-            <div className="font-semibold text-slate-900 dark:text-slate-100">Offline timeout floor</div>
-            <div className="my-1 text-lg font-bold font-mono tabular-nums text-[#0D597C]">{connectivity ? `${connectivity.gateway_offline_sec}s` : '45s'}</div>
-            <p className="text-slate-600 dark:text-slate-300">Live gateways time out after the larger of this setting or {GATEWAY_HEARTBEAT_MULTIPLIER}× the heartbeat interval (rounded to seconds, minimum {GATEWAY_HEARTBEAT_MIN_SEC}s when configured).</p>
-          </div>
-          <div className="rounded-lg border border-slate-200/80 bg-slate-50 p-3 dark:border-slate-700 dark:bg-slate-800">
-            <div className="font-semibold text-slate-900 dark:text-slate-100">BLE signal strength (RSSI)</div>
-            <div className="my-1 text-lg font-bold font-mono tabular-nums text-[#0D597C]">≥ {BLE_SIGNAL_DBM.strong} dBm</div>
-            <div className="mb-1.5 flex flex-wrap gap-1 text-[10px] font-mono">
-              <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-emerald-800">Strong ≥ {BLE_SIGNAL_DBM.strong}</span>
-              <span className="rounded bg-amber-100 px-1.5 py-0.5 text-amber-900">Mod {BLE_SIGNAL_DBM.moderate}..{BLE_SIGNAL_DBM.strong - 1}</span>
-              <span className="rounded bg-red-100 px-1.5 py-0.5 text-red-800">Weak &lt; {BLE_SIGNAL_DBM.moderate}</span>
-            </div>
-            <p className="text-slate-600 dark:text-slate-300">Signal quality tiers in dBm across physical receivers.</p>
-          </div>
-          <div className="rounded-lg border border-slate-200/80 bg-slate-50 p-3 dark:border-slate-700 dark:bg-slate-800">
-            <div className="font-semibold text-slate-900 dark:text-slate-100">Zone tracking &amp; ambiguity</div>
-            <div className="my-1 text-lg font-bold font-mono tabular-nums text-[#0D597C]">{ZONE_SIGNAL_WINDOW_SEC}s window</div>
-            <p className="text-slate-600 dark:text-slate-300">Zone changes require ≥ {Math.round(ZONE_TRANSITION_CONFIDENCE * 100)}% confidence. A gap below {GATEWAY_RSSI_MARGIN_DB} dB between the top two gateway signals flags ambiguity.</p>
-          </div>
-        </div>
-        {dataMode === 'DEMO' && <p className="mt-3 text-xs text-slate-600 dark:text-slate-400">Demo gateway connectivity follows the simulator using these same signal and localization thresholds.</p>}
-      </section>
 
       {error && gwBundle && (
         <PageErrorBanner

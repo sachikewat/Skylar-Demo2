@@ -136,6 +136,7 @@ export const GatewayApiMonitorPage: React.FC = () => {
       const res = await apiFetch<{
         skipped?: boolean;
         reason?: string;
+        results?: Array<{ status: string; last_error: string | null }>;
         endpoints: GatewayApiEndpointStatus[];
         dataSufficiency: DataSufficiencyReport;
       }>('/api/gateway-api/refresh', {
@@ -147,6 +148,10 @@ export const GatewayApiMonitorPage: React.FC = () => {
       triggerRefresh();
       if (res.skipped) {
         notify('info', res.reason || 'Refresh already running');
+      } else if (res.results?.some((result) => result.last_error)) {
+        notify('error', res.results.find((result) => result.last_error)?.last_error || 'BLE Latest Telemetry API request failed.');
+      } else if (res.results?.some((result) => result.status === 'NO DATA')) {
+        notify('warning', 'The BLE Latest Telemetry API returned no usable records.');
       } else {
         notify('success', 'Refreshed BLE Latest Telemetry API.');
       }
@@ -635,6 +640,24 @@ export const GatewayApiMonitorPage: React.FC = () => {
                       Payload: {ep.raw_response_bytes > 0 ? `${(ep.raw_response_bytes / 1024).toFixed(1)} KB` : '0 B'}
                     </span>
                   </div>
+
+                  {(() => {
+                    const previewItem = ep.normalized_preview?.[0] as Record<string, unknown> | undefined;
+                    const stamps = [previewItem?.timestamp, previewItem?.received_at_utc].filter(
+                      (value): value is string => typeof value === 'string' && Number.isFinite(Date.parse(value)),
+                    );
+                    const pktTs = stamps.sort((a, b) => Date.parse(a) - Date.parse(b))[0];
+                    if (!pktTs) return null;
+                    const pktMs = Date.parse(pktTs);
+                    const ageSec = Number.isFinite(pktMs) ? Math.max(0, Math.round((Date.now() - pktMs) / 1000)) : 0;
+                    if (ep.status !== 'CONNECTED' || ageSec <= 60) return null;
+                    return (
+                      <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 break-words overflow-hidden">
+                        <strong>Upstream Telemetry Stale:</strong> The API returned HTTP 200. The latest batch contains a hardware timestamp from{' '}
+                        <span className="font-mono">{formatLocalTime(pktTs)}</span> ({formatRelativeAge(pktTs)}).
+                      </div>
+                    );
+                  })()}
 
                   {ep.last_error && (
                     <div className="p-2.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-800 dark:text-red-300 break-words overflow-hidden">

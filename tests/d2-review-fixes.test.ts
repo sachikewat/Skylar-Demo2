@@ -1269,3 +1269,106 @@ test('Gateway polling deduplicates multi-block responses and restores missing be
     timeout: 10_000,
   });
 });
+
+test('Observed BLE envelope preserves sensor data, rejects malformed packets, and retains distinct frame types', () => {
+  const dataDir = createTempDataDir('ble-api-mapping-');
+  const script = `
+    import assert from 'node:assert/strict';
+    import { db, runMigrations } from './src/server/db.ts';
+    import { gatewayApiService } from './src/server/gatewayApiService.ts';
+
+    runMigrations();
+    const time = '2026-12-17 02:35:27.516';
+    const receipt = '2026-12-17T02:35:28+00:00';
+    const sensor = { type: 1, vbatt: 3552, temp: 23.24, x0: -61, y0: -980, z0: 122, alarm: 0,
+      dmac: 'BC57291F63BC', rssi: -74, time };
+    const identity = { dmac: sensor.dmac, rssi: sensor.rssi, time };
+    let response = { success: true, data: { received_at: receipt,
+      data: { msg: 'advData', gmac: '4CA38FACA720', seq: 93100, obj: [
+        sensor, { ...sensor }, { ...identity, type: 4, majorID: 0, minorID: 0, refpower: -59 },
+        { ...identity, time: 'invalid' },
+      ] } } };
+    globalThis.fetch = async () => Response.json(response);
+    const first = await gatewayApiService.refreshAllEndpoints();
+    assert.equal(first.results[0].records_received, 3);
+    assert.equal(first.results[0].ingested_new_count, 2);
+    const rows = db.prepare("SELECT * FROM raw_ble_observations WHERE data_mode = 'LIVE' ORDER BY id").all();
+    assert.deepEqual(rows.map(row => row.tag_type), [1, 4]);
+    assert.equal(rows[0].ts_utc, '2026-12-17T02:35:27.516Z');
+    assert.equal(rows[0].received_at_utc, '2026-12-17T02:35:28.000Z');
+    assert.equal(rows[0].battery, null);
+    assert.equal(rows[0].temp_c, 23.24);
+    assert.ok(Math.abs(rows[0].accel_y + 9.610517) < 0.000001);
+    assert.equal(rows[1].accel_y, null);
+    const original = JSON.parse(rows[0].payload_json).raw_payload;
+    assert.equal(original.received_at, receipt);
+    assert.equal(original.vbatt, 3552);
+    assert.equal(original.alarm, 0);
+    assert.equal(original.seq, 93100);
+    assert.equal((await gatewayApiService.refreshAllEndpoints()).results[0].ingested_new_count, 0);
+    response = { success: false, data: response.data };
+    assert.equal((await gatewayApiService.refreshAllEndpoints()).results[0].status, 'ERROR');
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM raw_ble_observations WHERE data_mode = 'LIVE'").get().n, 2);
+    db.close();
+  `;
+  execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: ROOT_DIR,
+    env: { ...process.env, DATA_DIR: dataDir, DATABASE_URL: '' },
+    timeout: 10_000,
+  });
+});
+
+test('API-managed gateways reject stale upstream snapshots as ONLINE and connect once fresh data resumes', () => {
+  const dataDir = createTempDataDir('ble-api-stale-diag-');
+  const script = `
+    import assert from 'node:assert/strict';
+    import { db, runMigrations } from './src/server/db.ts';
+    import { gatewayApiService } from './src/server/gatewayApiService.ts';
+    import { liveManager } from './src/server/liveManager.ts';
+
+    runMigrations();
+    const staleTs = new Date(Date.now() - 2 * 3600 * 1000).toISOString();
+    globalThis.fetch = async () => Response.json({
+      data: {
+        received_at: staleTs,
+        data: {
+          gmac: 'D2AA00000099',
+          obj: [{ dmac: 'D2BEEF000001', rssi: -62, time: staleTs, battery: 88 }],
+        },
+      },
+    });
+
+    const stalePoll = await gatewayApiService.fetchAndProcessEndpoint('ble_latest', { ingest: true });
+    assert.equal(stalePoll.status, 'CONNECTED');
+    let gw = db.prepare("SELECT status, connection_error FROM gateways WHERE gateway_id = 'D2AA00000099' AND data_mode = 'LIVE'").get();
+    assert.equal(gw.status, 'OFFLINE');
+    assert.match(gw.connection_error || '', /stale/i);
+
+    const staleConnect = await liveManager.connectGateway('D2AA00000099');
+    assert.equal(staleConnect.status, 'OFFLINE');
+    assert.match(staleConnect.message, /stale/i);
+
+    const freshTs = new Date().toISOString();
+    globalThis.fetch = async () => Response.json({
+      data: {
+        received_at: freshTs,
+        data: {
+          gmac: 'D2AA00000099',
+          obj: [{ dmac: 'D2BEEF000001', rssi: -58, time: freshTs, battery: 88 }],
+        },
+      },
+    });
+
+    const liveConnect = await liveManager.connectGateway('D2AA00000099');
+    assert.equal(liveConnect.status, 'ONLINE');
+    gw = db.prepare("SELECT status, connection_error FROM gateways WHERE gateway_id = 'D2AA00000099' AND data_mode = 'LIVE'").get();
+    assert.equal(gw.status, 'ONLINE');
+    assert.equal(gw.connection_error, null);
+    db.close();
+  `;
+  execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: ROOT_DIR,
+    env: { ...process.env, DATA_DIR: dataDir, DATABASE_URL: '' },
+    timeout: 10_000,
+  });
+});

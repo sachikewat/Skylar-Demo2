@@ -13,6 +13,7 @@ import {
   BATTERY_LOW_PERCENT,
   GATEWAY_OFFLINE_DEFAULT_SEC,
   GATEWAY_RSSI_MARGIN_DB,
+  OPERATOR_ZONE_CONFIDENCE_FLOOR,
   WORKFLOW_ANOMALY_DEFAULT_SCORE,
   ZONE_SIGNAL_WINDOW_SEC,
   ZONE_TRANSITION_CONFIDENCE,
@@ -382,6 +383,9 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
   if (!input.beacon_id || !input.gateway_id || !input.ts_utc || typeof input.rssi_dbm !== 'number') {
     throw new Error('Observation requires beacon_id, gateway_id, ts_utc, and numeric rssi_dbm');
   }
+  if (dataMode === 'LIVE' && input.is_test_packet) {
+    return { status: 'test_packet_validated', beacon_id: input.beacon_id };
+  }
   if (dataMode === 'LIVE' && isGatewayIgnored(input.gateway_id)) {
     return { status: 'ignored_gateway', beacon_id: input.beacon_id };
   }
@@ -404,7 +408,7 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
   if (input.skip_exact_duplicate) {
     const exactMatch = db
       .prepare(
-        `SELECT id FROM raw_ble_observations
+        `SELECT id FROM telemetry_ble_observations
          WHERE beacon_id = ? AND gateway_id = ? AND ts_utc = ? AND rssi_dbm = ? AND data_mode = ?
            AND (tag_type = ? OR (tag_type IS NULL AND ? IS NULL))
          LIMIT 1`
@@ -418,7 +422,7 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
   // 1. Check duplicate & out-of-order
   const lastObs = db
     .prepare(
-      `SELECT ts_utc, rssi_dbm, tag_type FROM raw_ble_observations
+      `SELECT ts_utc, rssi_dbm, tag_type FROM telemetry_ble_observations
        WHERE beacon_id = ? AND gateway_id = ? AND data_mode = ?
        ORDER BY ts_utc DESC LIMIT 1`
     )
@@ -506,7 +510,7 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
   const liveGwStatus = isFreshLivePacket ? 'ONLINE' : 'OFFLINE';
 
   // 2. Ensure gateway exists (for LIVE ingestion, auto-register on physical packets; never mark physical gateway ONLINE solely from a UI test packet)
-  if (!gw && dataMode === 'LIVE' && !input.is_test_packet) {
+  if (!gw && dataMode === 'LIVE') {
     const res = db
       .prepare(
         `INSERT INTO gateways (gateway_id, name, ip_address, protocol, port, status, last_heartbeat_utc, last_data_utc, last_success_utc, last_rssi, received_packets, obs_per_min, firmware_version, data_mode, created_at)
@@ -541,25 +545,13 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
       obsCount = (
         db
           .prepare(
-            `SELECT COUNT(*) as c FROM raw_ble_observations WHERE gateway_id = ? AND data_mode = ? AND received_at_utc > ?`
+            `SELECT COUNT(*) as c FROM telemetry_ble_observations WHERE gateway_id = ? AND data_mode = ? AND received_at_utc > ?`
           )
           .get(effectiveGatewayId, dataMode, oneMinAgo) as { c: number }
       ).c;
     }
 
-    if (input.is_test_packet && dataMode === 'LIVE') {
-      db.prepare(
-        `UPDATE gateways SET received_packets = COALESCE(received_packets, 0) + 1, last_data_utc = ?, last_rssi = ?, obs_per_min = ?
-         WHERE gateway_id = ? AND data_mode = 'LIVE'`
-      ).run(tsUtc, input.rssi_dbm, obsCount, effectiveGatewayId);
-      logGatewayEvent({
-        gatewayId: effectiveGatewayId,
-        eventType: 'TEST_PACKET',
-        status: gw.status,
-        message: `Diagnostic test packet processed (${input.beacon_id}, ${input.rssi_dbm} dBm) — physical status remains ${gw.status}`,
-        dataMode: 'LIVE',
-      });
-    } else if (dataMode === 'LIVE') {
+    if (dataMode === 'LIVE') {
       if (isFreshLivePacket) {
         const prevUpper = gw.status.toUpperCase();
         db.prepare(
@@ -738,12 +730,13 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
   const recentRows = db
     .prepare(
       `SELECT r.gateway_id, AVG(r.rssi_dbm) as avg_rssi, MAX(r.ts_utc) as latest_ts, g.assigned_zone_id, g.status as gw_status
-       FROM raw_ble_observations r
+       FROM telemetry_ble_observations r
        JOIN gateways g ON g.gateway_id = r.gateway_id AND g.data_mode = r.data_mode
        WHERE r.beacon_id = ? AND r.data_mode = ? AND r.ts_utc >= ? AND r.is_duplicate = 0
+         ${dataMode === 'LIVE' ? 'AND r.ts_utc <= ? AND r.is_out_of_order = 0' : ''}
        GROUP BY r.gateway_id, g.assigned_zone_id, g.status`
     )
-    .all(input.beacon_id, dataMode, windowCutoff) as Array<{
+    .all(input.beacon_id, dataMode, windowCutoff, ...(dataMode === 'LIVE' ? [tsUtc] : [])) as Array<{
     gateway_id: string;
     avg_rssi: number;
     latest_ts: string;
@@ -828,6 +821,16 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
       const z0 = sorted[0].zones.map((z) => z.zone_name).join('/');
       const z1 = sorted[1].zones.map((z) => z.zone_name).join('/');
       uncertaintyReason = `Overlapping RSSI signals (${z0}: ${sorted[0].avg_rssi.toFixed(0)} dBm vs ${z1}: ${sorted[1].avg_rssi.toFixed(0)} dBm)`;
+    } else if (dataMode === 'LIVE' && activeSignals.length === 1 &&
+      [...gwZonesMap.entries()].some(([gatewayId, mappings]) =>
+        gatewayId !== activeSignals[0].gateway_id && mappings.some(zone => zone.zone_id !== estimatedZoneId))) {
+      confidence = Math.min(confidence, OPERATOR_ZONE_CONFIDENCE_FLOOR - 0.01);
+      uncertaintyReason = 'Only one mapped gateway heard this tag recently; other configured zones lack current signal evidence.';
+    } else if (dataMode === 'LIVE' && sorted[0].zones.length > 1 &&
+      sorted[0].zones.some(zone => zone.zone_id !== estimatedZoneId && Math.abs((zoneProbs[zone.zone_name] ?? 0) - bestProb) < 0.01)) {
+      isSharedGateway = true;
+      uncertaintyReason = 'The strongest gateway covers ' + sorted[0].zones.map(zone => zone.zone_name).join(' / ') +
+        '; their signal estimates are tied.';
     } else if (offlineGatewaysCount > 0) {
       confidence = Math.min(confidence, 0.68);
       uncertaintyReason = `${offlineGatewaysCount} gateway(s) offline — reduced multi-gateway triangulation confidence`;
@@ -865,7 +868,7 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
     : undefined;
   const prevZone = asset.current_zone_id
     ? (db.prepare('SELECT * FROM zones WHERE id = ?').get(asset.current_zone_id) as
-        | { id: number; name: string; zone_type: string }
+        | { id: number; name: string; zone_type: string; expected_dwell_sec: number; max_dwell_sec: number }
         | undefined)
     : undefined;
 
@@ -1007,7 +1010,7 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
 
   const assetObsCount = (
     db
-      .prepare('SELECT COUNT(*) as c FROM raw_ble_observations WHERE beacon_id = ? AND data_mode = ? AND is_duplicate = 0')
+      .prepare('SELECT COUNT(*) as c FROM telemetry_ble_observations WHERE beacon_id = ? AND data_mode = ? AND is_duplicate = 0')
       .get(input.beacon_id, dataMode) as { c: number }
   ).c;
 
@@ -1185,9 +1188,11 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
   let workflowStatus: string = nowZone ? `In ${nowZone.name}` : 'Idle';
 
   if (etaEnabled) {
+    // A weak reading can suggest another zone without establishing that the cart moved.
+    const etaZone = dataMode === 'LIVE' && nowZone && nowZone.id !== currentZoneId ? prevZone : nowZone;
     const etaResult = computeAndStoreEtaForAsset({
       assetId: asset.asset_id,
-      nowZone: nowZone || null,
+      nowZone: etaZone || null,
       currentZoneId,
       assetObsCount,
       dwellSec,
@@ -1207,7 +1212,7 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
         alertType: 'Potential Dispatch Delay',
         severity: 'High',
         title: `Dispatch delay risk: ${asset.asset_id}`,
-        message: `${asset.asset_id} in ${nowZone?.name || 'Zone'} has ${etaResult.slaStatus} SLA status. ${etaResult.reason}`,
+        message: `${asset.asset_id} in ${etaZone?.name || 'Zone'} has ${etaResult.slaStatus} SLA status. ${etaResult.reason}`,
         triggerCondition: `DelayRisk=${etaResult.delayRisk}, SLA=${etaResult.slaStatus} (predicted=${etaResult.predictedTotal}s vs sla=${etaResult.slaSec}s)`,
         confidenceCategory: confMeta.category,
         assetId: asset.asset_id,
@@ -1548,7 +1553,7 @@ export function recomputeAllEtaPredictions(dataMode: DataMode): {
     const assetObsCount = asset.beacon_id
       ? (
           db
-            .prepare('SELECT COUNT(*) as c FROM raw_ble_observations WHERE beacon_id = ? AND data_mode = ? AND is_duplicate = 0')
+            .prepare('SELECT COUNT(*) as c FROM telemetry_ble_observations WHERE beacon_id = ? AND data_mode = ? AND is_duplicate = 0')
             .get(asset.beacon_id, dataMode) as { c: number }
         ).c
       : 0;

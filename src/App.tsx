@@ -23,6 +23,7 @@ const ActiveView: React.FC = () => {
     case 'eta':
     case 'congestion':
     case 'forecast-performance':
+    case 'demo2-intelligence':
       return <InsightsHubPage />;
     case 'gateways':
     case 'gateway-api':

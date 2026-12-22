@@ -129,7 +129,7 @@ function openHealthyDatabase(dbPath: string): Database.Database {
   let conn = new Database(dbPath);
   let healthy = true;
   try {
-    const check = conn.prepare('PRAGMA integrity_check(1)').get() as Record<string, string> | undefined;
+    const check = conn.prepare('PRAGMA quick_check(1)').get() as Record<string, string> | undefined;
     const status = check ? Object.values(check)[0] : 'unknown';
     if (status !== 'ok') {
       healthy = false;
@@ -138,9 +138,8 @@ function openHealthyDatabase(dbPath: string): Database.Database {
         .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='raw_ble_observations'")
         .get();
       if (hasRaw) {
-        conn
-          .prepare("SELECT COUNT(*) FROM raw_ble_observations WHERE data_mode = 'LIVE' AND is_duplicate = 0")
-          .get();
+        conn.prepare('SELECT id FROM raw_ble_observations ORDER BY id DESC LIMIT 1').get();
+        conn.prepare('SELECT id FROM raw_ble_observations ORDER BY id ASC LIMIT 1').get();
       }
     }
   } catch {
@@ -173,6 +172,9 @@ db.pragma('journal_mode = WAL');
 db.pragma('synchronous = NORMAL');
 db.pragma('busy_timeout = 5000');
 db.pragma('foreign_keys = ON');
+db.pragma('cache_size = -32000');
+db.pragma('temp_store = MEMORY');
+db.pragma('mmap_size = 268435456');
 
 export function runMigrations() {
   db.exec(`
@@ -567,7 +569,7 @@ export function runMigrations() {
       id INTEGER PRIMARY KEY CHECK (id = 1),
       base_url TEXT NOT NULL DEFAULT 'https://gateway.apertureventurestudio.com/api/v1/gateway',
       timeout_ms INTEGER NOT NULL DEFAULT 10000,
-      poll_interval_ms INTEGER NOT NULL DEFAULT 10000,
+      poll_interval_ms INTEGER NOT NULL DEFAULT 5000,
       auto_poll_enabled INTEGER NOT NULL DEFAULT 1,
       auth_type TEXT NOT NULL DEFAULT 'none',
       auth_header_name TEXT NOT NULL DEFAULT 'Authorization',
@@ -798,6 +800,24 @@ export function runMigrations() {
       updated_at_utc TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS demo2_tasks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      asset_id TEXT NOT NULL,
+      target_zone_id INTEGER NOT NULL REFERENCES zones(id) ON DELETE CASCADE,
+      data_mode TEXT NOT NULL CHECK(data_mode IN ('DEMO', 'LIVE')),
+      started_at TEXT NOT NULL,
+      completed_at TEXT,
+      operator TEXT NOT NULL,
+      FOREIGN KEY(asset_id, data_mode) REFERENCES assets(asset_id, data_mode) ON DELETE CASCADE
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_demo2_active_task
+      ON demo2_tasks(asset_id, data_mode) WHERE completed_at IS NULL;
+    CREATE TABLE IF NOT EXISTS demo2_task_zones (
+      task_id INTEGER NOT NULL REFERENCES demo2_tasks(id) ON DELETE CASCADE,
+      zone_id INTEGER NOT NULL REFERENCES zones(id) ON DELETE CASCADE,
+      PRIMARY KEY(task_id, zone_id)
+    );
+
     -- 38. wms_asn_imports (WMS / Advance Shipping Notice asset imports for onboarding Step 3)
     CREATE TABLE IF NOT EXISTS wms_asn_imports (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -871,6 +891,17 @@ export function runMigrations() {
       WHERE is_duplicate = 0 AND is_test_packet = 0 AND is_out_of_order = 0;
     CREATE INDEX IF NOT EXISTS idx_raw_ble_mode_beacon_id ON raw_ble_observations(data_mode, beacon_id, id DESC)
       WHERE is_duplicate = 0;
+    CREATE INDEX IF NOT EXISTS idx_raw_ble_valid_ts ON raw_ble_observations(data_mode, ts_utc, received_at_utc)
+      WHERE is_duplicate = 0 AND is_test_packet = 0 AND is_out_of_order = 0;
+    CREATE INDEX IF NOT EXISTS idx_raw_ble_mode_nondup ON raw_ble_observations(data_mode, is_test_packet)
+      WHERE is_duplicate = 0;
+  `);
+
+  // Keep legacy diagnostic packets in storage without including them in Live telemetry.
+  const createTelemetryView = databaseBackend === 'postgres' ? 'CREATE OR REPLACE VIEW' : 'CREATE VIEW IF NOT EXISTS';
+  db.exec(`
+    ${createTelemetryView} telemetry_ble_observations AS
+    SELECT * FROM raw_ble_observations WHERE data_mode <> 'LIVE' OR is_test_packet = 0;
   `);
 
   // Backfill legacy single-zone gateways.assigned_zone_id into gateway_zones
@@ -1117,7 +1148,7 @@ export function getLatestLiveTelemetrySummary(mode: DataMode): {
   const latestBatchRow = db
     .prepare(
       `SELECT gateway_id, received_at_utc
-       FROM raw_ble_observations
+       FROM telemetry_ble_observations
        WHERE data_mode = 'LIVE' AND is_duplicate = 0
        ORDER BY received_at_utc DESC, id DESC
        LIMIT 20`
@@ -1130,7 +1161,7 @@ export function getLatestLiveTelemetrySummary(mode: DataMode): {
   const rows = db
     .prepare(
       `SELECT DISTINCT beacon_id
-       FROM raw_ble_observations
+       FROM telemetry_ble_observations
        WHERE data_mode = 'LIVE' AND is_duplicate = 0 AND gateway_id = ? AND received_at_utc = ?`
     )
     .all(target.gateway_id, target.received_at_utc) as Array<{ beacon_id: string }>;
@@ -1587,7 +1618,7 @@ export function seedLiveStructureIfEmpty() {
   const now = new Date().toISOString();
   db.prepare(`
     INSERT OR IGNORE INTO gateway_api_config (id, base_url, timeout_ms, poll_interval_ms, auto_poll_enabled, auth_type, auth_header_name, auth_credentials_enc, query_params_json, updated_at_utc)
-    VALUES (1, 'https://gateway.apertureventurestudio.com/api/v1/gateway/ble/telemetry/latest', 10000, 10000, 1, 'none', 'Authorization', '', '{}', ?)
+    VALUES (1, 'https://gateway.apertureventurestudio.com/api/v1/gateway/ble/telemetry/latest', 10000, 5000, 1, 'none', 'Authorization', '', '{}', ?)
   `).run(now);
   db.prepare(`
     UPDATE gateway_api_config
@@ -1602,96 +1633,106 @@ export function seedLiveStructureIfEmpty() {
   `);
   upsertEndpoint.run('ble_latest', 'BLE Latest Telemetry', '/ble/telemetry/latest');
 
-  // Remove only deprecated external poll endpoints while preserving live hardware ingestion records
-  db.prepare(`
-    DELETE FROM raw_ble_observations
-    WHERE data_mode = 'LIVE' AND source_endpoint IN ('ble_history', 'uhf_latest', 'uhf_history')
-  `).run();
-  db.prepare(`DELETE FROM gateway_api_endpoints WHERE endpoint_key != 'ble_latest'`).run();
+  upsertEndpoint.run('ble_history', 'BLE Telemetry History', '/ble/telemetry/history');
 
-  // Ensure gateways.ignoredIds exists (empty by default) and allow 4CA38FACA720 to connect
-  db.prepare(
-    `INSERT OR IGNORE INTO system_settings (key, value_json, category, updated_at_utc)
-     VALUES ('gateways.ignoredIds', '[]', 'Gateways', ?)`
-  ).run(now);
-  removeIgnoredGatewayId('4CA38FACA720');
-  for (const ignoredGw of getIgnoredGatewayIds()) {
-    purgeLiveGatewayData(ignoredGw);
+  const cleanupDone = db
+    .prepare("SELECT 1 FROM system_settings WHERE key = 'migrations.liveLegacyCleanupV1'")
+    .get();
+
+  if (!cleanupDone) {
+    // Remove only deprecated external poll endpoints while preserving live hardware ingestion records
+    db.prepare(`
+      DELETE FROM raw_ble_observations
+      WHERE data_mode = 'LIVE' AND source_endpoint IN ('uhf_latest', 'uhf_history')
+    `).run();
+    db.prepare(`DELETE FROM gateway_api_endpoints WHERE endpoint_key NOT IN ('ble_latest', 'ble_history')`).run();
+
+    // Ensure gateways.ignoredIds exists (empty by default) and allow 4CA38FACA720 to connect
+    db.prepare(
+      `INSERT OR IGNORE INTO system_settings (key, value_json, category, updated_at_utc)
+       VALUES ('gateways.ignoredIds', '[]', 'Gateways', ?)`
+    ).run(now);
+    removeIgnoredGatewayId('4CA38FACA720');
+    for (const ignoredGw of getIgnoredGatewayIds()) {
+      purgeLiveGatewayData(ignoredGw);
+    }
+
+    // Migrate previously colon-formatted LIVE beacon_id / gateway_id values back to original API strings (no ':')
+    const migrateIdsTx = db.transaction(() => {
+      db.prepare(`
+        DELETE FROM beacons
+        WHERE data_mode = 'LIVE' AND beacon_id LIKE '%:%'
+          AND EXISTS (
+            SELECT 1 FROM beacons b2
+            WHERE b2.data_mode = 'LIVE' AND b2.beacon_id = REPLACE(beacons.beacon_id, ':', '')
+          )
+      `).run();
+      db.prepare(`
+        UPDATE beacons
+        SET beacon_id = REPLACE(beacon_id, ':', '')
+        WHERE data_mode = 'LIVE' AND beacon_id LIKE '%:%'
+      `).run();
+
+      db.prepare(`
+        DELETE FROM gateways
+        WHERE data_mode = 'LIVE' AND gateway_id LIKE '%:%'
+          AND EXISTS (
+            SELECT 1 FROM gateways g2
+            WHERE g2.data_mode = 'LIVE' AND g2.gateway_id = REPLACE(gateways.gateway_id, ':', '')
+          )
+      `).run();
+      db.prepare(`
+        UPDATE gateways
+        SET name = REPLACE(name, gateway_id, REPLACE(gateway_id, ':', '')),
+            gateway_id = REPLACE(gateway_id, ':', '')
+        WHERE data_mode = 'LIVE' AND gateway_id LIKE '%:%'
+      `).run();
+
+      db.prepare(`
+        DELETE FROM gateways
+        WHERE data_mode = 'LIVE'
+          AND assigned_zone_id IS NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM gateway_zones gz
+            WHERE gz.data_mode = 'LIVE' AND gz.gateway_id = gateways.gateway_id
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM raw_ble_observations r
+            WHERE r.data_mode = 'LIVE' AND (r.gateway_id = gateways.gateway_id OR REPLACE(r.gateway_id, ':', '') = REPLACE(gateways.gateway_id, ':', ''))
+          )
+      `).run();
+
+      db.prepare(`
+        INSERT OR IGNORE INTO gateway_zones (gateway_id, zone_id, data_mode, created_at)
+        SELECT REPLACE(gateway_id, ':', ''), zone_id, data_mode, created_at
+        FROM gateway_zones
+        WHERE data_mode = 'LIVE' AND gateway_id LIKE '%:%'
+      `).run();
+      db.prepare(`
+        DELETE FROM gateway_zones
+        WHERE data_mode = 'LIVE' AND gateway_id LIKE '%:%'
+      `).run();
+
+      db.prepare(`
+        UPDATE raw_ble_observations
+        SET beacon_id = REPLACE(beacon_id, ':', ''),
+            gateway_id = REPLACE(gateway_id, ':', '')
+        WHERE data_mode = 'LIVE' AND (beacon_id LIKE '%:%' OR gateway_id LIKE '%:%')
+      `).run();
+
+      db.prepare(`
+        UPDATE assets
+        SET beacon_id = REPLACE(beacon_id, ':', '')
+        WHERE data_mode = 'LIVE' AND beacon_id LIKE '%:%'
+      `).run();
+    });
+    migrateIdsTx();
+
+    db.prepare(
+      `INSERT OR IGNORE INTO system_settings (key, value_json, category, updated_at_utc)
+       VALUES ('migrations.liveLegacyCleanupV1', 'true', 'System', ?)`
+    ).run(now);
   }
-
-  // Migrate previously colon-formatted LIVE beacon_id / gateway_id values back to original API strings (no ':')
-  const migrateIdsTx = db.transaction(() => {
-    // Delete duplicate colon-formatted beacon rows if a colon-free row already exists
-    db.prepare(`
-      DELETE FROM beacons
-      WHERE data_mode = 'LIVE' AND beacon_id LIKE '%:%'
-        AND EXISTS (
-          SELECT 1 FROM beacons b2
-          WHERE b2.data_mode = 'LIVE' AND b2.beacon_id = REPLACE(beacons.beacon_id, ':', '')
-        )
-    `).run();
-    db.prepare(`
-      UPDATE beacons
-      SET beacon_id = REPLACE(beacon_id, ':', '')
-      WHERE data_mode = 'LIVE' AND beacon_id LIKE '%:%'
-    `).run();
-
-    // Delete duplicate colon-formatted gateway rows if a colon-free row already exists
-    db.prepare(`
-      DELETE FROM gateways
-      WHERE data_mode = 'LIVE' AND gateway_id LIKE '%:%'
-        AND EXISTS (
-          SELECT 1 FROM gateways g2
-          WHERE g2.data_mode = 'LIVE' AND g2.gateway_id = REPLACE(gateways.gateway_id, ':', '')
-        )
-    `).run();
-    db.prepare(`
-      UPDATE gateways
-      SET name = REPLACE(name, gateway_id, REPLACE(gateway_id, ':', '')),
-          gateway_id = REPLACE(gateway_id, ':', '')
-      WHERE data_mode = 'LIVE' AND gateway_id LIKE '%:%'
-    `).run();
-
-    // Remove orphan gateways that have no observations from ble_latest and no assigned zone
-    db.prepare(`
-      DELETE FROM gateways
-      WHERE data_mode = 'LIVE'
-        AND assigned_zone_id IS NULL
-        AND NOT EXISTS (
-          SELECT 1 FROM gateway_zones gz
-          WHERE gz.data_mode = 'LIVE' AND gz.gateway_id = gateways.gateway_id
-        )
-        AND NOT EXISTS (
-          SELECT 1 FROM raw_ble_observations r
-          WHERE r.data_mode = 'LIVE' AND (r.gateway_id = gateways.gateway_id OR REPLACE(r.gateway_id, ':', '') = REPLACE(gateways.gateway_id, ':', ''))
-        )
-    `).run();
-
-    db.prepare(`
-      INSERT OR IGNORE INTO gateway_zones (gateway_id, zone_id, data_mode, created_at)
-      SELECT REPLACE(gateway_id, ':', ''), zone_id, data_mode, created_at
-      FROM gateway_zones
-      WHERE data_mode = 'LIVE' AND gateway_id LIKE '%:%'
-    `).run();
-    db.prepare(`
-      DELETE FROM gateway_zones
-      WHERE data_mode = 'LIVE' AND gateway_id LIKE '%:%'
-    `).run();
-
-    db.prepare(`
-      UPDATE raw_ble_observations
-      SET beacon_id = REPLACE(beacon_id, ':', ''),
-          gateway_id = REPLACE(gateway_id, ':', '')
-      WHERE data_mode = 'LIVE' AND (beacon_id LIKE '%:%' OR gateway_id LIKE '%:%')
-    `).run();
-
-    db.prepare(`
-      UPDATE assets
-      SET beacon_id = REPLACE(beacon_id, ':', '')
-      WHERE data_mode = 'LIVE' AND beacon_id LIKE '%:%'
-    `).run();
-  });
-  migrateIdsTx();
 
   const latestTagIds = getLatestLiveTagIds('LIVE');
   if (latestTagIds.size > 0) {

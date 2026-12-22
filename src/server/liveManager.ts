@@ -134,7 +134,7 @@ class LiveGatewayManager {
 
     // Delegate gateway heartbeat timeout transitions and uptime alerts to the single
     // authoritative statusService so uptime alerts and the system badge never diverge.
-    getSystemStatusSummary('LIVE', true);
+    getSystemStatusSummary('LIVE', true, false);
 
     // Check stale live beacons
     const liveBeacons = db

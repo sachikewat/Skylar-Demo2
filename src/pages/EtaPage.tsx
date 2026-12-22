@@ -172,12 +172,15 @@ export const EtaPage: React.FC = () => {
                         <td className="py-3 px-4 font-mono font-bold text-[#0D597C]">{p.asset_id}</td>
                         <td className="py-3 px-3 font-medium text-slate-900">
                           {p.current_zone_name || 'Unmapped / Unknown'}
+                          {dataMode === 'LIVE' && p.conditional_on_zone && !insufficient && (
+                            <span className="block font-normal text-amber-800">Conditional on last accepted zone</span>
+                          )}
                         </td>
                         <td className="py-3 px-3 text-right font-mono tabular-nums font-bold text-slate-900">
                           {insufficient
                             ? 'Data Insufficient'
                             : p.predicted_dispatch_sec === 0
-                            ? 'Arrived'
+                            ? p.conditional_on_zone ? 'If in Dispatch: 0s' : 'Arrived'
                             : formatDuration(p.predicted_dispatch_sec)}
                         </td>
                         <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-600">

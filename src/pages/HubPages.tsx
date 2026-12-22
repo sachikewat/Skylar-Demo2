@@ -18,6 +18,7 @@ import { useApp, type NavPageId } from '../context/AppContext.js';
 const AnomaliesPage = lazy(() => import('./AnomaliesPage.js').then((m) => ({ default: m.AnomaliesPage })));
 const EtaPage = lazy(() => import('./EtaPage.js').then((m) => ({ default: m.EtaPage })));
 const CongestionPage = lazy(() => import('./CongestionPage.js').then((m) => ({ default: m.CongestionPage })));
+const Demo2IntelligencePage = lazy(() => import('./Demo2IntelligencePage.js').then(m => ({ default: m.Demo2IntelligencePage })));
 const ForecastPerformancePage = lazy(() => import('./ForecastPerformancePage.js').then((m) => ({ default: m.ForecastPerformancePage })));
 const GatewaysPage = lazy(() => import('./GatewaysPage.js').then((m) => ({ default: m.GatewaysPage })));
 const GatewayApiMonitorPage = lazy(() => import('./GatewayApiMonitorPage.js').then((m) => ({ default: m.GatewayApiMonitorPage })));
@@ -73,7 +74,7 @@ const HubTabBar: React.FC<{ tabs: TabDef[]; active: NavPageId; onSelect: (id: Na
 export const InsightsHubPage: React.FC = () => {
   const { activePage, setActivePage } = useApp();
   const current: NavPageId =
-    activePage === 'eta' || activePage === 'congestion' || activePage === 'forecast-performance'
+    activePage === 'eta' || activePage === 'congestion' || activePage === 'forecast-performance' || activePage === 'demo2-intelligence'
       ? activePage
       : 'anomalies';
 
@@ -81,6 +82,7 @@ export const InsightsHubPage: React.FC = () => {
     { id: 'anomalies', label: 'Workflow Anomalies', icon: ShieldAlert },
     { id: 'eta', label: 'ETA & Delays', icon: Clock },
     { id: 'congestion', label: 'Zone Congestion', icon: Activity },
+    { id: 'demo2-intelligence', label: 'Demo 2 Intelligence', icon: GitBranch },
     { id: 'forecast-performance', label: 'Forecast Performance', icon: BarChart3 },
   ];
 
@@ -90,6 +92,7 @@ export const InsightsHubPage: React.FC = () => {
       {current === 'anomalies' && <AnomaliesPage />}
       {current === 'eta' && <EtaPage />}
       {current === 'congestion' && <CongestionPage />}
+      {current === 'demo2-intelligence' && <Demo2IntelligencePage />}
       {current === 'forecast-performance' && <ForecastPerformancePage />}
     </div>
   );

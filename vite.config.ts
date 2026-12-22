@@ -50,10 +50,13 @@ export default defineConfig(() => {
         '@': path.resolve(__dirname, '.'),
       },
     },
+    optimizeDeps: {
+      include: ['react', 'react-dom', 'lucide-react', 'three', 'jspdf'],
+    },
     server: {
-      // Allow Cloudflare Tunnel hostname
+      // Allow Cloudflare Quick Tunnel hostnames
   allowedHosts: [
-    'hoped-losses-external-orlando.trycloudflare.com'
+    '.trycloudflare.com'
   ],
 
   // HMR is disabled in AI Studio via DISABLE_HMR env var.

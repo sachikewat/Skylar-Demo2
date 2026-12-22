@@ -1,3 +1,5 @@
+import { getDemo2Intelligence } from './demo2Intelligence.ts';
+import { computeRouteRecommendation } from './p1Engine.ts';
 import { countCompletedCycles, learnZoneFlow } from './forecastHistory.ts';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import {
@@ -41,7 +43,7 @@ import { authorizeLiveGatewayIngest, extractIngestCredentialsFromExpress } from 
 import { liveManager } from './liveManager.ts';
 import { gatewayApiService, type GatewayApiEndpointKey } from './gatewayApiService.ts';
 import { realtimeHub } from './realtime.ts';
-import { WORKFLOW_ANOMALY_DEFAULT_SCORE } from '../lib/telemetryThresholds.ts';
+import { OPERATOR_ZONE_CONFIDENCE_FLOOR, WORKFLOW_ANOMALY_DEFAULT_SCORE } from '../lib/telemetryThresholds.ts';
 import { defaultPresentation, presentationKey, readPresentation } from '../lib/presentation.ts';
 import type { DataMode } from '../types/index.ts';
 
@@ -511,6 +513,98 @@ export function createApiRouter() {
   // All remaining API routes require valid session token
   router.use(authMiddleware);
 
+  router.get('/demo2/intelligence', (req, res) => {
+    res.json(getDemo2Intelligence(getDataMode(req), Number(req.query.targetZone)));
+  });
+
+  router.get('/demo2/route', (req, res) => {
+    const dataMode = getDataMode(req);
+    const from = String(req.query.from ?? '');
+    const to = String(req.query.to ?? '');
+    if (!from || !to || from === to) return res.status(400).json({ error: 'Select two different zones.' });
+    const zones = db.prepare("SELECT name FROM zones WHERE data_mode = ? AND status = 'Active' AND name IN (?, ?)").all(dataMode, from, to);
+    if (zones.length !== 2) return res.status(400).json({ error: 'Select two active zones in this mode.' });
+    res.json(computeRouteRecommendation({ fromZoneName: from, toZoneName: to, dataMode }));
+  });
+
+  router.put('/demo2/route-edge', requirePermission('write:zones'), (req: AuthedRequest, res) => {
+    const mode = getDataMode(req);
+    const { from, to, distance, seconds } = req.body ?? {};
+    if (![from, to, seconds].every(Number.isSafeInteger) || from === to ||
+        !Number.isFinite(distance) || distance <= 0 || distance > 100000 || seconds <= 0 || seconds > 86400) {
+      return res.status(400).json({ error: 'Enter two different zones, a measured distance in metres, and a positive travel time in seconds.' });
+    }
+    if (db.prepare("SELECT id FROM zones WHERE data_mode = ? AND status = 'Active' AND id IN (?, ?)").all(mode, from, to).length !== 2) {
+      return res.status(400).json({ error: 'Both zones must be active in this mode.' });
+    }
+    db.prepare(`INSERT INTO route_edges (from_zone_id, to_zone_id, data_mode, distance_m, expected_travel_sec)
+      VALUES (?, ?, ?, ?, ?) ON CONFLICT (from_zone_id, to_zone_id, data_mode)
+      DO UPDATE SET distance_m = excluded.distance_m, expected_travel_sec = excluded.expected_travel_sec`)
+      .run(from, to, mode, distance, seconds);
+    logAudit({ user: req.user, action: 'UPSERT_DEMO2_ROUTE', resourceType: 'zone_route', details: { from, to, distance, seconds }, dataMode: mode });
+    res.json({ saved: true });
+  });
+
+  router.post('/demo2/traversal', requirePermission('write:assets'), (req: AuthedRequest, res) => {
+    const mode = getDataMode(req);
+    const { assetId, from, to, seconds } = req.body ?? {};
+    if (typeof assetId !== 'string' || ![from, to, seconds].every(Number.isSafeInteger) || from === to || seconds <= 0 || seconds > 86400) {
+      return res.status(400).json({ error: 'Select a cart, a route segment and enter the observed traversal time in seconds.' });
+    }
+    if (!db.prepare('SELECT id FROM assets WHERE asset_id = ? AND data_mode = ?').get(assetId, mode) ||
+        !db.prepare('SELECT id FROM route_edges WHERE from_zone_id = ? AND to_zone_id = ? AND data_mode = ?').get(from, to, mode)) {
+      return res.status(400).json({ error: 'The selected cart and configured route segment must exist in this mode.' });
+    }
+    db.prepare(`INSERT INTO route_travel_time_history (asset_id, from_zone_id, to_zone_id, data_mode, travel_sec, recorded_at_utc)
+      VALUES (?, ?, ?, ?, ?, ?)`).run(assetId, from, to, mode, seconds, new Date().toISOString());
+    logAudit({ user: req.user, action: 'RECORD_DEMO2_TRAVERSAL', resourceType: 'asset', resourceId: assetId, details: { from, to, seconds }, dataMode: mode });
+    res.status(201).json({ saved: true });
+  });
+
+  router.post('/demo2/tasks', requirePermission('write:assets'), (req: AuthedRequest, res) => {
+    const mode = getDataMode(req);
+    const { assetId, target, permittedZones } = req.body ?? {};
+    if (typeof assetId !== 'string' || !Number.isSafeInteger(target) || !Array.isArray(permittedZones) ||
+        permittedZones.length > 100 || !permittedZones.every(Number.isSafeInteger)) {
+      return res.status(400).json({ error: 'Select a cart, destination and permitted zones.' });
+    }
+    const asset = db.prepare('SELECT current_zone_id FROM assets WHERE asset_id = ? AND data_mode = ?').get(assetId, mode) as { current_zone_id: number | null } | undefined;
+    if (!asset) return res.status(404).json({ error: 'Cart not found in this mode.' });
+    const activeZones = new Set((db.prepare("SELECT id FROM zones WHERE data_mode = ? AND status = 'Active'").all(mode) as { id: number }[]).map(row => row.id));
+    const allowed = new Set<number>([target, ...permittedZones]);
+    if (asset.current_zone_id && activeZones.has(asset.current_zone_id)) allowed.add(asset.current_zone_id);
+    if ([...allowed].some(zone => !activeZones.has(zone))) {
+      return res.status(400).json({ error: 'Destination and permitted zones must be active in this mode.' });
+    }
+    const assigned = db.transaction(() => {
+      const task = db.prepare(`INSERT INTO demo2_tasks (asset_id, target_zone_id, data_mode, started_at, operator)
+        VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING id`).get(assetId, target, mode, new Date().toISOString(), req.user?.username ?? '') as { id: number } | undefined;
+      if (!task) return false;
+      const insert = db.prepare('INSERT INTO demo2_task_zones (task_id, zone_id) VALUES (?, ?)');
+      for (const zone of allowed) insert.run(task.id, zone);
+      logAudit({ user: req.user, action: 'ASSIGN_DEMO2_TASK', resourceType: 'asset', resourceId: assetId, details: { target, permittedZones: [...allowed] }, dataMode: mode });
+      return true;
+    })();
+    if (!assigned) return res.status(409).json({ error: 'The cart already has an active task.' });
+    res.status(201).json({ saved: true });
+  });
+
+  router.post('/demo2/tasks/:id/complete', requirePermission('write:assets'), (req: AuthedRequest, res) => {
+    const mode = getDataMode(req);
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id < 1) return res.status(400).json({ error: 'Invalid task.' });
+    const completed = db.transaction(() => {
+      const result = db.prepare('UPDATE demo2_tasks SET completed_at = ? WHERE id = ? AND data_mode = ? AND completed_at IS NULL')
+        .run(new Date().toISOString(), id, mode);
+      if (result.changes) logAudit({ user: req.user, action: 'COMPLETE_DEMO2_TASK', resourceType: 'task', resourceId: String(id), dataMode: mode });
+      return result.changes;
+    })();
+    if (!completed) return res.status(404).json({ error: 'Active task not found in this mode.' });
+    res.json({ saved: true });
+  });
+
+
+
   // ---------------- OVERVIEW DASHBOARD ----------------
   router.get('/overview', (req: AuthedRequest, res: Response) => {
     const mode = getDataMode(req);
@@ -548,12 +642,17 @@ export function createApiRouter() {
       latestTagIds && latestTagIds.size > 0
         ? allBeacons.filter((b) => latestTagIds.has(String(b.beacon_id)))
         : allBeacons;
+    const openAnomaliesCount = (
+      db
+        .prepare("SELECT COUNT(*) as c FROM anomalies WHERE data_mode = ? AND status IN ('Open', 'Acknowledged', 'Under Investigation')")
+        .get(mode) as { c: number }
+    ).c;
     const openAnomalies = db
       .prepare(
         `SELECT an.*, z.name as current_zone_name FROM anomalies an
          LEFT JOIN zones z ON z.id = an.current_zone_id
          WHERE an.data_mode = ? AND an.status IN ('Open', 'Acknowledged', 'Under Investigation')
-         ORDER BY an.detection_ts_utc DESC`
+         ORDER BY an.detection_ts_utc DESC LIMIT 25`
       )
       .all(mode) as Array<Record<string, unknown>>;
     const etas = db
@@ -646,26 +745,54 @@ export function createApiRouter() {
       )
       .all(mode);
 
-    const rawRecentObs = db
-      .prepare(
-        `SELECT r.id, r.beacon_id, r.gateway_id, r.ts_utc, r.raw_timestamp, r.rssi_dbm, r.battery, r.temp_c, r.tag_type, r.source_endpoint, r.is_test_packet
-         FROM raw_ble_observations r
-         INNER JOIN (
-           SELECT beacon_id, MAX(id) as max_id
-           FROM raw_ble_observations
-           WHERE data_mode = ? AND is_duplicate = 0
-           GROUP BY beacon_id
-         ) latest ON latest.max_id = r.id
-         ORDER BY r.ts_utc DESC`
-      )
-      .all(mode) as Array<Record<string, unknown>>;
+    const ignoredGateways = new Set(mode === 'LIVE' ? getIgnoredGatewayIds() : []);
+    let rawRecentObs: Array<Record<string, unknown>> = [];
+    if (mode === 'LIVE' && latestSummary?.gatewayId && latestTagIds && latestTagIds.size > 0 && !isGatewayIgnored(latestSummary.gatewayId, ignoredGateways)) {
+      const sampleTags = Array.from(latestTagIds).slice(0, 60);
+      const valuesList = sampleTags.map(() => '(CAST(? AS TEXT))').join(', ');
+      rawRecentObs = db
+        .prepare(
+          `WITH snapshot_tags(beacon_id) AS (VALUES ${valuesList})
+           SELECT r.id, r.beacon_id, r.gateway_id, r.ts_utc, r.raw_timestamp, r.rssi_dbm, r.battery, r.temp_c, r.tag_type, r.source_endpoint, r.is_test_packet
+           FROM raw_ble_observations r
+           INNER JOIN (
+             SELECT (
+               SELECT r2.id
+               FROM raw_ble_observations r2
+               WHERE r2.data_mode = 'LIVE'
+                 AND r2.is_duplicate = 0
+                 AND r2.is_test_packet = 0
+                 AND r2.beacon_id = t.beacon_id
+                 AND r2.gateway_id = ?
+               ORDER BY r2.id DESC
+               LIMIT 1
+             ) AS max_id
+             FROM snapshot_tags t
+           ) latest ON latest.max_id = r.id
+           ORDER BY r.ts_utc DESC`
+        )
+        .all(...sampleTags, latestSummary.gatewayId) as Array<Record<string, unknown>>;
+    } else {
+      rawRecentObs = db
+        .prepare(
+          `SELECT r.id, r.beacon_id, r.gateway_id, r.ts_utc, r.raw_timestamp, r.rssi_dbm, r.battery, r.temp_c, r.tag_type, r.source_endpoint, r.is_test_packet
+           FROM telemetry_ble_observations r
+           WHERE r.data_mode = ? AND r.is_duplicate = 0
+           ORDER BY r.ts_utc DESC, r.id DESC
+           LIMIT 100`
+        )
+        .all(mode) as Array<Record<string, unknown>>;
+    }
 
-    const ignoredGateways = new Set(mode === 'LIVE' && rawRecentObs.length > 0 ? getIgnoredGatewayIds() : []);
+    const seenRecentBeacons = new Set<string>();
     const recentObservations = rawRecentObs
       .filter((o) => {
         if (isGatewayIgnored(String(o.gateway_id), ignoredGateways)) return false;
         if (latestSummary?.gatewayId && String(o.gateway_id) !== latestSummary.gatewayId) return false;
         if (latestTagIds && latestTagIds.size > 0 && !latestTagIds.has(String(o.beacon_id))) return false;
+        const bId = String(o.beacon_id);
+        if (seenRecentBeacons.has(bId)) return false;
+        seenRecentBeacons.add(bId);
         return true;
       })
       .slice(0, 12);
@@ -689,7 +816,7 @@ export function createApiRouter() {
       latestGatewayId: latestSummary?.gatewayId ?? null,
       latestRawDmacCount: latestSummary?.rawDmacCount ?? beacons.length,
       latestUniqueDmacCount: latestSummary?.uniqueDmacCount ?? beacons.length,
-      openAnomalies: openAnomalies.length,
+      openAnomalies: openAnomaliesCount,
       delayedAssets: etas.filter((e) => !e.is_data_insufficient && (e.delay_risk === 'High' || (e.sla_status !== 'On Track' && e.sla_status !== 'Data Insufficient'))).length,
       avgDwellSec,
       lastPacketAtUtc,
@@ -705,14 +832,32 @@ export function createApiRouter() {
     const systemStatus = getSystemStatusSummary(mode);
     const onboarding = getOnboardingStatus(mode, systemStatus);
     const markovSummary = initializeMarkovModel(mode);
-    const obsWindow = db
-      .prepare(
-        `SELECT COUNT(*) as sample_size, MIN(ts_utc) as min_ts, MAX(ts_utc) as max_ts
-         FROM raw_ble_observations
-         WHERE data_mode = ? AND is_duplicate = 0`
-      )
-      .get(mode) as { sample_size: number; min_ts: string | null; max_ts: string | null };
-    const observationCount = obsWindow.sample_size;
+    const observationCount = systemStatus.observation_count;
+    const minObsTsRow =
+      observationCount > 0
+        ? (db
+            .prepare(
+              `SELECT ts_utc FROM telemetry_ble_observations
+               WHERE data_mode = ? AND is_duplicate = 0
+               ORDER BY ts_utc ASC LIMIT 1`
+            )
+            .get(mode) as { ts_utc: string } | undefined)
+        : undefined;
+    const maxObsTsRow =
+      observationCount > 0
+        ? (db
+            .prepare(
+              `SELECT ts_utc FROM telemetry_ble_observations
+               WHERE data_mode = ? AND is_duplicate = 0
+               ORDER BY ts_utc DESC LIMIT 1`
+            )
+            .get(mode) as { ts_utc: string } | undefined)
+        : undefined;
+    const obsWindow = {
+      sample_size: observationCount,
+      min_ts: minObsTsRow?.ts_utc ?? null,
+      max_ts: maxObsTsRow?.ts_utc ?? null,
+    };
 
     const calculatedAtUtc = new Date().toISOString();
     const dataSource = mode === 'DEMO' ? 'SIMULATED' : 'REAL';
@@ -875,7 +1020,7 @@ export function createApiRouter() {
       systemStatus,
       onboarding,
       markovSummary,
-      dataSufficiency: gatewayApiService.getDataSufficiencyReport(mode),
+      dataSufficiency: gatewayApiService.getDataSufficiencyReport(mode, observationCount),
       gatewayApiEndpoints: gatewayApiService.getAllEndpointStatuses(),
       simulator: mode === 'DEMO' ? demoSimulator.getState() : null,
     });
@@ -1202,7 +1347,7 @@ export function createApiRouter() {
       ? db
           .prepare(
             `SELECT beacon_id, gateway_id, ts_utc, raw_timestamp, rssi_dbm, accel_x, accel_y, accel_z, temp_c, battery, source_endpoint, payload_json
-             FROM raw_ble_observations WHERE beacon_id = ? AND data_mode = ?
+             FROM telemetry_ble_observations WHERE beacon_id = ? AND data_mode = ?
              ORDER BY ts_utc DESC LIMIT 40`
           )
           .all(asset.beacon_id, mode)
@@ -1257,7 +1402,7 @@ export function createApiRouter() {
       if (mode === 'LIVE' && normalizedBeaconId) {
         const recentObs = db
           .prepare(
-            `SELECT * FROM raw_ble_observations WHERE beacon_id = ? AND data_mode = 'LIVE' AND is_duplicate = 0 ORDER BY ts_utc DESC LIMIT 1`
+            `SELECT * FROM telemetry_ble_observations WHERE beacon_id = ? AND data_mode = 'LIVE' AND is_duplicate = 0 ORDER BY ts_utc DESC LIMIT 1`
           )
           .get(normalizedBeaconId) as Record<string, unknown> | undefined;
         if (recentObs) {
@@ -1323,7 +1468,7 @@ export function createApiRouter() {
     if (mode === 'LIVE' && normalizedBeaconId) {
       const recentObs = db
         .prepare(
-          `SELECT * FROM raw_ble_observations WHERE beacon_id = ? AND data_mode = 'LIVE' AND is_duplicate = 0 ORDER BY ts_utc DESC LIMIT 1`
+          `SELECT * FROM telemetry_ble_observations WHERE beacon_id = ? AND data_mode = 'LIVE' AND is_duplicate = 0 ORDER BY ts_utc DESC LIMIT 1`
         )
         .get(normalizedBeaconId) as Record<string, unknown> | undefined;
       if (recentObs) {
@@ -1542,7 +1687,7 @@ export function createApiRouter() {
 
     const rawGwObs = db
       .prepare(
-        `SELECT * FROM raw_ble_observations WHERE gateway_id = ? AND data_mode = ?
+        `SELECT * FROM telemetry_ble_observations WHERE gateway_id = ? AND data_mode = ?
          ORDER BY ts_utc DESC LIMIT 200`
       )
       .all(gatewayId, mode) as Array<Record<string, unknown>>;
@@ -1556,7 +1701,7 @@ export function createApiRouter() {
     const rawDetectedBeacons = db
       .prepare(
         `SELECT beacon_id, COUNT(*) as obs_count, AVG(rssi_dbm) as avg_rssi, MAX(ts_utc) as last_seen
-         FROM raw_ble_observations WHERE gateway_id = ? AND data_mode = ?
+         FROM telemetry_ble_observations WHERE gateway_id = ? AND data_mode = ?
          GROUP BY beacon_id ORDER BY last_seen DESC`
       )
       .all(gatewayId, mode) as Array<Record<string, unknown>>;
@@ -1871,7 +2016,7 @@ export function createApiRouter() {
     res.json({ deleted: true });
   });
 
-  // Operator-triggered GAO/BLE packet verification endpoint (strictly tagged as is_test_packet = 1)
+  // Operator-triggered GAO/BLE payload validation without Live telemetry writes
   router.post('/gateways/gao/test-packet', requirePermission('write:gateways'), async (req: AuthedRequest, res: Response) => {
     try {
       const { payload, gatewayId } = req.body || {};
@@ -1948,7 +2093,7 @@ export function createApiRouter() {
     const history = db
       .prepare(
         `SELECT gateway_id, ts_utc, rssi_dbm, accel_x, accel_y, accel_z, temp_c, battery
-         FROM raw_ble_observations WHERE beacon_id = ? AND data_mode = ?
+         FROM telemetry_ble_observations WHERE beacon_id = ? AND data_mode = ?
          ORDER BY ts_utc DESC LIMIT 40`
       )
       .all(beaconId, mode);
@@ -2118,9 +2263,10 @@ export function createApiRouter() {
 
     const observationCount = (
       db
-        .prepare('SELECT COUNT(*) as c FROM raw_ble_observations WHERE data_mode = ? AND is_duplicate = 0')
+        .prepare('SELECT COUNT(*) as c FROM telemetry_ble_observations WHERE data_mode = ? AND is_duplicate = 0')
         .get(mode) as { c: number }
     ).c;
+    const systemStatus = getSystemStatusSummary(mode, false);
 
     const movementEvidence = db
       .prepare(
@@ -2165,8 +2311,8 @@ export function createApiRouter() {
       movementEvidence,
       analyticsMeta,
       markovSummary: initializeMarkovModel(mode),
-      systemStatus: getSystemStatusSummary(mode, false),
-      dataSufficiency: gatewayApiService.getDataSufficiencyReport(mode),
+      systemStatus,
+      dataSufficiency: gatewayApiService.getDataSufficiencyReport(mode, observationCount),
     });
   });
 
@@ -2238,7 +2384,7 @@ export function createApiRouter() {
 
     const rows = db
       .prepare(
-        `SELECT e.*, a.name as asset_name, a.asset_type, a.zone_entered_at_utc, z.name as current_zone_name
+        `SELECT e.*, a.name as asset_name, a.asset_type, a.zone_entered_at_utc, a.zone_confidence AS asset_zone_confidence, z.name as current_zone_name
          FROM eta_predictions e
          JOIN assets a ON a.asset_id = e.asset_id AND a.data_mode = e.data_mode
          LEFT JOIN zones z ON z.id = e.current_zone_id
@@ -2281,7 +2427,7 @@ export function createApiRouter() {
     };
 
     res.json({
-      predictions: rows.map(({ model_version, feature_snapshot_json, ...r }) => {
+      predictions: rows.map(({ model_version, feature_snapshot_json, asset_zone_confidence, ...r }) => {
         const features = JSON.parse(String(feature_snapshot_json || '{}'));
         return {
           ...r,
@@ -2290,6 +2436,9 @@ export function createApiRouter() {
           training_sample_count: Number(features.trainingSampleCount ?? 0),
           stage_sample_count: Number(features.stageSampleCount ?? 0),
           receiving_stage_forecast: mode === 'LIVE' ? (features.receivingStageForecast ?? null) : null,
+          ...(mode === 'LIVE' ? {
+            conditional_on_zone: !r.is_data_insufficient && Number(asset_zone_confidence ?? 0) < OPERATOR_ZONE_CONFIDENCE_FLOOR,
+          } : {}),
         };
       }),
       dataSufficiency: gatewayApiService.getDataSufficiencyReport(mode),
@@ -2377,7 +2526,7 @@ export function createApiRouter() {
     ).c;
     const observedAssetsCount = assets.filter((a) => a.current_zone_id !== null).length;
     const totalObsInMode = (
-      db.prepare('SELECT COUNT(*) as c FROM raw_ble_observations WHERE data_mode = ? AND is_duplicate = 0').get(mode) as { c: number }
+      db.prepare('SELECT COUNT(*) as c FROM telemetry_ble_observations WHERE data_mode = ? AND is_duplicate = 0').get(mode) as { c: number }
     ).c;
     const latestCalcUtc =
       latest.length > 0
@@ -2505,7 +2654,7 @@ export function createApiRouter() {
                   CASE WHEN r.source_endpoint IS NOT NULL THEN ' [' || r.source_endpoint || ']' ELSE '' END as description,
                 COALESCE(r.source_endpoint, CASE WHEN r.data_mode = 'DEMO' THEN 'Demo Simulator' ELSE 'Gateway API' END) as source,
                 r.data_mode, r.payload_json as raw_json
-         FROM raw_ble_observations r
+         FROM telemetry_ble_observations r
          LEFT JOIN assets a ON a.beacon_id = r.beacon_id AND a.data_mode = r.data_mode
          WHERE r.data_mode = ? AND r.is_duplicate = 0
          ORDER BY r.ts_utc DESC LIMIT ?`
@@ -2547,7 +2696,7 @@ export function createApiRouter() {
     }
 
     const rawObservations = db
-      .prepare(`SELECT * FROM raw_ble_observations WHERE data_mode = ?
+      .prepare(`SELECT * FROM telemetry_ble_observations WHERE data_mode = ?
         ${from ? 'AND ts_utc >= ?' : ''}
         ${before ? 'AND ts_utc < ?' : ''}
         ORDER BY ts_utc DESC, id DESC LIMIT ?`)
@@ -2634,7 +2783,7 @@ export function createApiRouter() {
 
   router.get('/gateway-api/raw/:endpointKey', (req: AuthedRequest, res: Response) => {
     const key = req.params.endpointKey as GatewayApiEndpointKey;
-    if (!['ble_latest', 'ble_history', 'uhf_latest', 'uhf_history'].includes(key)) {
+    if (!['ble_latest', 'ble_history'].includes(key)) {
       return res.status(400).json({ error: 'Invalid endpoint key' });
     }
     const raw = gatewayApiService.getRawEndpointResponse(key);
@@ -2644,7 +2793,7 @@ export function createApiRouter() {
   router.post('/gateway-api/test/:endpointKey', requirePermission('write:gateways'), async (req: AuthedRequest, res: Response) => {
     const key = req.params.endpointKey;
     const ingest = req.body?.ingest !== false;
-    const validKeys: GatewayApiEndpointKey[] = ['ble_latest', 'ble_history', 'uhf_latest', 'uhf_history'];
+    const validKeys: GatewayApiEndpointKey[] = ['ble_latest', 'ble_history'];
 
     if (key === 'all') {
       const results = [];
@@ -2659,7 +2808,7 @@ export function createApiRouter() {
     }
 
     if (!validKeys.includes(key as GatewayApiEndpointKey)) {
-      return res.status(400).json({ error: 'Unknown endpointKey. Expected ble_latest, ble_history, uhf_latest, uhf_history, or all.' });
+      return res.status(400).json({ error: 'Unknown endpointKey. Expected ble_latest, ble_history, or all.' });
     }
 
     const result = await gatewayApiService.fetchAndProcessEndpoint(key as GatewayApiEndpointKey, { ingest });

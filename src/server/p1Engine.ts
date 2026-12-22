@@ -25,7 +25,7 @@ export function computeAssetUtilizationMetrics(dataMode: DataMode) {
   }>;
 
   const avgCycleRow = db
-    .prepare('SELECT AVG(actual_total_sec) as avg_sec, COUNT(*) as cnt FROM actual_dispatch_records WHERE data_mode = ?')
+    .prepare('SELECT AVG(total_cycle_sec) as avg_sec, COUNT(*) as cnt FROM actual_dispatch_records WHERE data_mode = ?')
     .get(dataMode) as { avg_sec: number | null; cnt: number };
 
   return assets.map((a) => {
@@ -34,8 +34,8 @@ export function computeAssetUtilizationMetrics(dataMode: DataMode) {
       .all(a.asset_id, dataMode) as Array<{ dwell_in_prev_sec: number; transition_ts_utc: string }>;
 
     const dispatches = db
-      .prepare('SELECT actual_total_sec FROM actual_dispatch_records WHERE asset_id = ? AND data_mode = ?')
-      .all(a.asset_id, dataMode) as Array<{ actual_total_sec: number }>;
+      .prepare('SELECT total_cycle_sec FROM actual_dispatch_records WHERE asset_id = ? AND data_mode = ?')
+      .all(a.asset_id, dataMode) as Array<{ total_cycle_sec: number }>;
 
     const currentDwellSec = a.zone_entered_at_utc
       ? Math.max(0, Math.round((Date.now() - new Date(a.zone_entered_at_utc).getTime()) / 1000))
@@ -56,7 +56,7 @@ export function computeAssetUtilizationMetrics(dataMode: DataMode) {
 
     const avgTurnaroundSec =
       dispatches.length > 0
-        ? Math.round(dispatches.reduce((s, d) => s + d.actual_total_sec, 0) / dispatches.length)
+        ? Math.round(dispatches.reduce((s, d) => s + d.total_cycle_sec, 0) / dispatches.length)
         : avgCycleRow.avg_sec
         ? Math.round(avgCycleRow.avg_sec)
         : null;
@@ -193,8 +193,8 @@ export function computeRouteRecommendation(params: {
     .prepare(
       `SELECT re.*, fz.name as from_name, tz.name as to_name
        FROM route_edges re
-       JOIN zones fz ON fz.id = re.from_zone_id
-       JOIN zones tz ON tz.id = re.to_zone_id
+       JOIN zones fz ON fz.id = re.from_zone_id AND fz.data_mode = re.data_mode
+       JOIN zones tz ON tz.id = re.to_zone_id AND tz.data_mode = re.data_mode
        WHERE re.data_mode = ?`
     )
     .all(params.dataMode) as Array<{
@@ -203,18 +203,14 @@ export function computeRouteRecommendation(params: {
     to_zone_id: number;
     from_name: string;
     to_name: string;
-    distance_meters: number;
-    base_travel_sec: number;
-    is_available: number;
-    is_maintenance: number;
-    congestion_penalty_sec: number;
-    notes: string;
+    distance_m: number;
+    expected_travel_sec: number;
   }>;
 
   // Step 1: Travel-time estimation module (separated from graph optimization)
   const historyRows = db
-    .prepare('SELECT from_zone_id, to_zone_id, observed_travel_sec FROM route_travel_time_history WHERE data_mode = ?')
-    .all(params.dataMode) as Array<{ from_zone_id: number; to_zone_id: number; observed_travel_sec: number }>;
+    .prepare('SELECT from_zone_id, to_zone_id, travel_sec FROM route_travel_time_history WHERE data_mode = ?')
+    .all(params.dataMode) as Array<{ from_zone_id: number; to_zone_id: number; travel_sec: number }>;
 
   const liveOccupancy = db
     .prepare('SELECT current_zone_id, COUNT(*) as cnt FROM assets WHERE data_mode = ? GROUP BY current_zone_id')
@@ -228,12 +224,12 @@ export function computeRouteRecommendation(params: {
     const samples = historyRows.filter((h) => h.from_zone_id === e.from_zone_id && h.to_zone_id === e.to_zone_id);
     const empiricalSec =
       samples.length >= 3
-        ? Math.round(samples.reduce((s, v) => s + v.observed_travel_sec, 0) / samples.length)
-        : e.base_travel_sec;
+        ? Math.round(samples.reduce((s, v) => s + v.travel_sec, 0) / samples.length)
+        : e.expected_travel_sec;
     const destOcc = occMap.get(e.to_zone_id) || 0;
     const dynamicCongestionPenalty = destOcc >= 3 ? (destOcc - 2) * 28 : 0;
-    const totalCostSec = empiricalSec + e.congestion_penalty_sec + dynamicCongestionPenalty;
-    const feasible = e.is_available === 1 && e.is_maintenance === 0 && zoneByName.get(e.to_name)?.status === 'Active';
+    const totalCostSec = empiricalSec + dynamicCongestionPenalty;
+    const feasible = zoneByName.get(e.from_name)?.status === 'Active' && zoneByName.get(e.to_name)?.status === 'Active';
 
     return {
       ...e,

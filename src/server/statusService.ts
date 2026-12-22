@@ -82,7 +82,11 @@ function parseMs(iso: string | null | undefined): number {
  *      * All enabled gateways connected AND each has a fresh observation => LIVE
  *      * Otherwise (subset fresh, any degraded/stale/missing-data gateway, or any offline gateway while >=1 connected) => DEGRADED
  */
-export function getSystemStatusSummary(mode: DataMode, syncStaleGateways = true): SystemStatusSummary {
+export function getSystemStatusSummary(
+  mode: DataMode,
+  syncStaleGateways = true,
+  includeObservationCount = true
+): SystemStatusSummary {
   const nowMs = Date.now();
   const nowUtc = new Date(nowMs).toISOString();
   const settings = db
@@ -121,13 +125,15 @@ export function getSystemStatusSummary(mode: DataMode, syncStaleGateways = true)
     packet_ts_utc: string | null;
     packet_received_at_utc: string | null;
   }>;
-  const obsStats = db
-    .prepare(
-      `SELECT COUNT(*) as total_obs
-       FROM raw_ble_observations
-       WHERE data_mode = ? AND is_duplicate = 0 AND is_test_packet = 0 AND is_out_of_order = 0 AND ts_utc <= ? AND received_at_utc <= ?`
-    )
-    .get(mode, nowUtc, nowUtc) as { total_obs: number };
+  const obsStats = includeObservationCount
+    ? (db
+        .prepare(
+          `SELECT COUNT(*) as total_obs
+           FROM raw_ble_observations
+           WHERE data_mode = ? AND is_duplicate = 0 AND is_test_packet = 0 AND is_out_of_order = 0 AND ts_utc <= ? AND received_at_utc <= ?`
+        )
+        .get(mode, nowUtc, nowUtc) as { total_obs: number })
+    : { total_obs: 0 };
 
   const details: GatewayConnectivityDetail[] = [];
   let onlineCount = 0;

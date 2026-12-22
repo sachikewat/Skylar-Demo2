@@ -144,6 +144,7 @@ test('Receiving-to-Storage model is persisted for Live, while Dispatch and Demo 
       `);
       addPacket.run(entered, entered);
       addPacket.run(entered, entered);
+      sqlite.prepare("UPDATE assets SET last_seen_utc = ?, zone_confidence = 0.42 WHERE asset_id = 'STAGE-FIXTURE'").run(entered);
     } finally {
       sqlite.close();
     }
@@ -157,6 +158,25 @@ test('Receiving-to-Storage model is persisted for Live, while Dispatch and Demo 
     assert.equal(prediction.receiving_stage_forecast.model_version, 'receiving-to-storage-v1');
     assert.ok(prediction.receiving_stage_forecast.comparable_samples >= 10);
     assert.equal(prediction.is_baseline_estimate, true);
+    assert.equal(prediction.conditional_on_zone, true);
+
+    const details = await (await fetch(server.baseUrl + '/api/demo2/intelligence', { headers })).json();
+    const cart = details.assets.find((item: { asset_id: string }) => item.asset_id === 'STAGE-FIXTURE');
+    assert.equal(cart.confident, false);
+    assert.equal(cart.zone_confidence, 0.42);
+    assert.equal(cart.dispatchConditional, true);
+    assert.ok(cart.dispatchSeconds > 0);
+    assert.equal(cart.delayRisk, prediction.delay_risk);
+    assert.equal(cart.receivingStage, null);
+
+    const staleDb = new Database(path.join(dataDir, 'ble_analytics.db'));
+    try {
+      staleDb.prepare("UPDATE assets SET last_seen_utc = '2000-01-01T00:00:00.000Z' WHERE asset_id = 'STAGE-FIXTURE'").run();
+    } finally {
+      staleDb.close();
+    }
+    const stale = await (await fetch(server.baseUrl + '/api/demo2/intelligence', { headers })).json();
+    assert.equal(stale.assets.find((item: { asset_id: string }) => item.asset_id === 'STAGE-FIXTURE').dispatchSeconds, null);
 
     const demo = await (await fetch(`${server.baseUrl}/api/eta`, {
       headers: { ...headers, 'x-data-mode': 'DEMO' },
@@ -176,20 +196,38 @@ test('raw telemetry time range reads historical packets and preserves data-mode 
     const database = new Database(path.join(dataDir, 'ble_analytics.db'));
     try {
       const insert = database.prepare(`
-        INSERT INTO raw_ble_observations (beacon_id, gateway_id, ts_utc, received_at_utc, rssi_dbm, payload_json, data_mode)
-        VALUES (?, 'TEST-GATEWAY', ?, ?, -60, '{}', ?)
+        INSERT INTO raw_ble_observations (beacon_id, gateway_id, ts_utc, received_at_utc, rssi_dbm, payload_json, data_mode, is_test_packet)
+        VALUES (?, 'TEST-GATEWAY', ?, ?, -60, '{}', ?, ?)
       `);
-      for (const [id, time, mode] of [
+      for (const [id, time, mode, testPacket = 0] of [
         ['OLD', '2026-12-07T03:04:05.000Z', 'LIVE'],
         ['BOUNDARY', '2026-12-07T03:04:06.000Z', 'LIVE'],
         ['DEMO', '2026-12-07T03:04:05.000Z', 'DEMO'],
+        ['LEGACY_DIAGNOSTIC', '2026-12-07T03:04:05.000Z', 'LIVE', 1],
       ]) {
-        insert.run(id, time, time, mode);
+        insert.run(id, time, time, mode, testPacket);
       }
     } finally {
       database.close();
     }
     const headers = { Authorization: `Bearer ${token}` };
+    const diagnostic = await fetch(`${server.baseUrl}/api/gateways/gao/test-packet?mode=LIVE`, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ payload: {
+        beacon_id: 'NEW_DIAGNOSTIC', gateway_id: 'TEST-GATEWAY', rssi_dbm: -45,
+        ts_utc: '2026-12-07T03:04:05.000Z',
+      } }),
+    });
+    assert.equal(diagnostic.status, 202);
+    assert.equal((await diagnostic.json()).results[0].status, 'test_packet_validated');
+    const persisted = new Database(path.join(dataDir, 'ble_analytics.db'), { readonly: true });
+    try {
+      assert.equal(persisted.prepare("SELECT id FROM raw_ble_observations WHERE beacon_id = 'NEW_DIAGNOSTIC'").get(), undefined);
+      assert.equal(persisted.prepare("SELECT id FROM beacons WHERE beacon_id = 'NEW_DIAGNOSTIC'").get(), undefined);
+    } finally {
+      persisted.close();
+    }
     const query = new URLSearchParams({ rawFrom: '2026-12-07T03:04:05Z', rawBefore: '2026-12-07T03:04:06Z' });
     const live = await fetch(`${server.baseUrl}/api/explorer?${query}&mode=LIVE`, { headers });
     assert.equal(live.status, 200);
@@ -676,5 +714,43 @@ test('Scenario 10 & Security: Model Evaluation with REAL and SIMULATED provenanc
     assert.ok(livePerf.evaluation_history.every((r: { dataset_source: string }) => r.dataset_source === 'REAL'));
   } finally {
     await srv.stop();
+  }
+});
+
+test('Demo 2 route records and cart tasks are mode-scoped and require operator confirmation', async () => {
+  const dataDir = createTempDataDir();
+  const server = await startTestServer({ DATA_DIR: dataDir });
+  try {
+    const token = await loginAdmin(server.baseUrl);
+    const request = (path: string, mode = 'DEMO', method = 'GET', body?: object) =>
+      fetch(server.baseUrl + '/api/demo2/' + path + '?mode=' + mode, {
+        method, headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+    const response = await request('intelligence');
+    assert.equal(response.status, 200, await response.clone().text());
+    const overview = await response.json();
+    const receiving = overview.zones.find((zone: { name: string }) => zone.name === 'Receiving').id;
+    const storage = overview.zones.find((zone: { name: string }) => zone.name === 'Storage').id;
+    const cart = overview.assets[0].asset_id;
+    assert.equal((await request('route-edge', 'DEMO', 'PUT', { from: receiving, to: storage, distance: 20, seconds: 30 })).status, 200);
+    assert.equal((await request('traversal', 'DEMO', 'POST', { assetId: cart, from: receiving, to: storage, seconds: 10 })).status, 201);
+    const route = await fetch(server.baseUrl + '/api/demo2/route?mode=DEMO&from=Receiving&to=Storage', { headers: { Authorization: 'Bearer ' + token } });
+    assert.equal(route.status, 200);
+    assert.deepEqual((await route.json()).recommended_route, ['Receiving', 'Storage']);
+    const payload = { assetId: cart, target: storage, permittedZones: [receiving] };
+    assert.equal((await request('tasks', 'DEMO', 'POST', payload)).status, 201);
+    assert.equal((await request('tasks', 'DEMO', 'POST', payload)).status, 409);
+    const assigned = (await (await request('intelligence')).json()).assets.find((item: { asset_id: string }) => item.asset_id === cart);
+    assert.equal(assigned.task.target, 'Storage');
+    assert.equal(assigned.speed.mps, 2);
+    assert.equal((await request('tasks/' + assigned.task.id + '/complete', 'LIVE', 'POST')).status, 404);
+    assert.equal((await request('tasks/' + assigned.task.id + '/complete', 'DEMO', 'POST')).status, 200);
+    assert.equal((await request('tasks/' + assigned.task.id + '/complete', 'DEMO', 'POST')).status, 404);
+    const live = await (await request('intelligence', 'LIVE')).json();
+    assert.equal(live.mode, 'LIVE');
+    assert.ok(live.assets.every((asset: { task: unknown }) => !asset.task));
+  } finally {
+    await server.stop();
   }
 });

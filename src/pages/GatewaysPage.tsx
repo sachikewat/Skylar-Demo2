@@ -63,7 +63,7 @@ export const GatewaysPage: React.FC = () => {
   const [heartbeatMs, setHeartbeatMs] = useState(15000);
   const [autoReconnect, setAutoReconnect] = useState(true);
 
-  // Diagnostic packet tester (tagged is_test_packet = 1 on backend)
+  // Diagnostic packet validator
   const [testTargetGw, setTestTargetGw] = useState('GW-GAO-01');
   const [testPayloadText, setTestPayloadText] = useState(() =>
     JSON.stringify(
@@ -422,7 +422,7 @@ export const GatewaysPage: React.FC = () => {
       });
       notify(
         'success',
-        `Diagnostic TEST PACKET verified (${res.accepted} obs tagged is_test_packet=1). Physical gateway status remains unchanged until real hardware connects.`
+        `Validated ${res.accepted} diagnostic observation(s). Live telemetry is unaffected.`
       );
       load();
     } catch (err) {
@@ -679,13 +679,13 @@ export const GatewaysPage: React.FC = () => {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div className="flex items-center gap-2 font-semibold text-slate-900 dark:text-slate-100">
-                      <span>Backend Pipeline Diagnostic Test Packet</span>
+                      <span>Validate a Diagnostic Packet</span>
                       <span className="px-1.5 py-0.5 text-[10px] font-bold bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700 rounded">
                         TAGGED TEST
                       </span>
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Verifies validation, normalization, DB storage, and WS broadcast. Marked `is_test_packet=1` so it is never mistaken for physical hardware telemetry.
+                      Checks whether the payload can be parsed into BLE observations.
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -708,7 +708,7 @@ export const GatewaysPage: React.FC = () => {
 
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Does not mark physical gateways ONLINE.
+                    Live telemetry comes from the gateway feed.
                   </span>
                   <button
                     type="button"
@@ -717,7 +717,7 @@ export const GatewaysPage: React.FC = () => {
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-amber-600 hover:bg-amber-700 disabled:opacity-60 rounded-lg"
                   >
                     <Send className="w-3.5 h-3.5" />
-                    {sendingTestPacket ? 'Sending...' : 'Send Test Packet'}
+                    {sendingTestPacket ? 'Validating…' : 'Validate Test Packet'}
                   </button>
                 </div>
               </div>

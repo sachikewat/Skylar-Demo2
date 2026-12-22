@@ -197,7 +197,7 @@ function parseBleFrame(
   const items = Array.isArray(frameData.obj) ? frameData.obj : [];
   const receipt = parseGaoTimestampOrNull(receivedAtUtc);
   const now = Date.now();
-  if (!gatewayId || !receipt || Date.parse(receipt) > now) {
+  if (frameData.is_test_packet || !gatewayId || !receipt || Date.parse(receipt) > now) {
     return { observations: [], aliveGatewayId: null, invalidRecords: Math.max(1, items.length) };
   }
 
@@ -205,6 +205,7 @@ function parseBleFrame(
   for (const rawItem of items) {
     if (!rawItem || typeof rawItem !== 'object') continue;
     const item = rawItem as Record<string, unknown>;
+    if (item.is_test_packet) continue;
     const tag = item.dmac ?? item.mac ?? item.beacon_id ?? item.tag_id;
     const rawDmac = typeof tag === 'string' ? tag.trim() : '';
     const tagId = normalizeHardwareId(rawDmac);
@@ -291,7 +292,7 @@ function parseBleApiResponse(json: unknown) {
     }
     const envelope = entry as Record<string, unknown>;
     const receipt = parseGaoTimestampOrNull(envelope.received_at);
-    if (!receipt || !envelope.data || typeof envelope.data !== 'object' || Array.isArray(envelope.data)) {
+    if (envelope.is_test_packet || !receipt || !envelope.data || typeof envelope.data !== 'object' || Array.isArray(envelope.data)) {
       invalidRecords += 1;
       continue;
     }
@@ -360,7 +361,7 @@ function parseUhfApiResponse(
 
 class GatewayApiService {
   private pollTimer: NodeJS.Timeout | null = null;
-  private isRefreshing = false;
+  private readonly pending = new Map<GatewayApiEndpointKey, Promise<Awaited<ReturnType<GatewayApiService['fetchAndProcessEndpoint']>>>>();
   private initialPollTimer: ReturnType<typeof setTimeout> | null = null;
 
   getConfig(): GatewayApiConfigRow {
@@ -369,7 +370,7 @@ class GatewayApiService {
     const now = new Date().toISOString();
     db.prepare(
       `INSERT OR IGNORE INTO gateway_api_config (id, base_url, timeout_ms, poll_interval_ms, auto_poll_enabled, auth_type, auth_header_name, auth_credentials_enc, query_params_json, updated_at_utc)
-       VALUES (1, 'https://gateway.apertureventurestudio.com/api/v1/gateway/ble/telemetry/latest', 10000, 10000, 1, 'none', 'Authorization', '', '{}', ?)`
+       VALUES (1, 'https://gateway.apertureventurestudio.com/api/v1/gateway/ble/telemetry/latest', 10000, 5000, 1, 'none', 'Authorization', '', '{}', ?)`
     ).run(now);
     return db.prepare('SELECT * FROM gateway_api_config WHERE id = 1').get() as GatewayApiConfigRow;
   }
@@ -452,7 +453,7 @@ class GatewayApiService {
   getAllEndpointStatuses() {
     const cfg = this.getConfig();
     const rows = db
-      .prepare("SELECT * FROM gateway_api_endpoints WHERE endpoint_key = 'ble_latest'")
+      .prepare("SELECT * FROM gateway_api_endpoints WHERE endpoint_key IN ('ble_latest', 'ble_history') ORDER BY endpoint_key DESC")
       .all() as GatewayApiEndpointRow[];
 
     return rows.map((r) => {
@@ -539,7 +540,7 @@ class GatewayApiService {
     dedup_skipped_count: number;
     last_error: string | null;
   }> {
-    if (endpointKey !== 'ble_latest') {
+    if (!endpointKey.startsWith('ble_')) {
       return {
         endpoint_key: endpointKey,
         status: 'NOT TESTED',
@@ -548,7 +549,7 @@ class GatewayApiService {
         records_received: 0,
         ingested_new_count: 0,
         dedup_skipped_count: 0,
-        last_error: 'Only BLE Latest API (/ble/telemetry/latest) is enabled.',
+        last_error: 'Only BLE telemetry endpoints are enabled.',
       };
     }
 
@@ -615,6 +616,12 @@ class GatewayApiService {
 
         if (parsedJson !== null) {
           if (endpointKey === 'ble_latest' || endpointKey === 'ble_history') {
+            // A gateway clock slightly ahead of this host can otherwise fail the future-date check.
+            if (endpointKey === 'ble_latest') {
+              const receipt = (parsedJson as {data?: {received_at?: string}}).data?.received_at;
+              const waitMs = Date.parse(receipt ?? '') - Date.now();
+              if (waitMs > 0 && waitMs <= 2500) await new Promise(resolve => setTimeout(resolve, waitMs));
+            }
             const parsed = parseBleApiResponse(parsedJson);
             if (parsed.invalidRecords > 0 && !parsed.observations.length && !parsed.heartbeatReceipts.size) {
               throw new Error('BLE API returned packets without valid identifiers, RSSI, or timestamps');
@@ -635,7 +642,7 @@ class GatewayApiService {
             }
 
             if (opts?.ingest) {
-              for (const [gateway, receipt] of activeAliveGateways) {
+              for (const [gateway, receipt] of endpointKey === 'ble_latest' ? activeAliveGateways : []) {
                 touchLiveGatewayHeartbeat(gateway, 'gateway-rest-api', receipt);
               }
               const ingestStats = await this.ingestBleObservations(
@@ -890,7 +897,7 @@ class GatewayApiService {
       const recorded = db.prepare(
         `WITH incoming(packet_index, beacon_id, gateway_id, ts_utc, rssi_dbm, tag_type) AS (VALUES ${values})
          SELECT packet_index FROM incoming i WHERE EXISTS (
-           SELECT 1 FROM raw_ble_observations r WHERE r.data_mode = 'LIVE'
+           SELECT 1 FROM telemetry_ble_observations r WHERE r.data_mode = 'LIVE'
              AND r.beacon_id = i.beacon_id AND r.gateway_id = i.gateway_id
              AND r.ts_utc = i.ts_utc AND r.rssi_dbm = i.rssi_dbm
              AND (r.tag_type = i.tag_type OR (r.tag_type IS NULL AND i.tag_type IS NULL))
@@ -996,18 +1003,17 @@ class GatewayApiService {
     return { inserted, skipped: items.length - inserted };
   }
 
-  async refreshAllEndpoints(_includeHistory = false) {
-    if (this.isRefreshing) {
-      return { skipped: true, reason: 'Refresh already in progress' };
-    }
-    this.isRefreshing = true;
-    try {
-      const results = [];
-      results.push(await this.fetchAndProcessEndpoint('ble_latest', { ingest: true }));
-      return { skipped: false, results };
-    } finally {
-      this.isRefreshing = false;
-    }
+  async refreshAllEndpoints(includeHistory = true) {
+    const keys: GatewayApiEndpointKey[] = includeHistory ? ['ble_latest', 'ble_history'] : ['ble_latest'];
+    const results = await Promise.all(keys.map(key => {
+      const existing = this.pending.get(key);
+      if (existing) return existing;
+      const request = this.fetchAndProcessEndpoint(key, { ingest: true })
+        .finally(() => this.pending.delete(key));
+      this.pending.set(key, request);
+      return request;
+    }));
+    return { skipped: false, results };
   }
 
   startPolling() {
@@ -1015,16 +1021,16 @@ class GatewayApiService {
     const cfg = this.getConfig();
     if (!cfg.auto_poll_enabled) return;
 
-    // Initial sync shortly after boot without blocking startup (BLE Latest API only)
+    // Initial sync shortly after boot without blocking startup
     this.initialPollTimer = setTimeout(() => {
       this.initialPollTimer = null;
-      this.refreshAllEndpoints(false).catch(() => {});
+      this.refreshAllEndpoints(true).catch(() => {});
     }, 1500);
 
-    const intervalMs = Math.min(120000, Math.max(5000, cfg.poll_interval_ms || 10000));
+    const intervalMs = Math.min(120000, Math.max(5000, cfg.poll_interval_ms || 5000));
     this.pollTimer = setInterval(() => {
       if (!this.getConfig().auto_poll_enabled) return;
-      this.refreshAllEndpoints(false).catch(() => {});
+      this.refreshAllEndpoints(true).catch(() => {});
     }, intervalMs);
   }
 
@@ -1051,51 +1057,80 @@ class GatewayApiService {
       latestPairs.set(summary.gatewayId, summary.tagIds);
     }
 
-    const querySql = hasSnapshot
-      ? `SELECT r.id, r.beacon_id as tag_id, r.gateway_id, r.ts_utc as timestamp, r.raw_timestamp,
-                r.received_at_utc, r.rssi_dbm, r.temp_c, r.battery, r.tag_type, r.source_endpoint,
-                r.payload_json,
-                g.status as gateway_status, g.name as gateway_name, g.assigned_zone_id,
-                z.name as assigned_zone_name, z.zone_code as assigned_zone_code,
-                a.asset_id as bound_asset_id, a.name as bound_asset_name, a.asset_type as bound_asset_type,
-                a.workflow_status, a.zone_confidence
-         FROM raw_ble_observations r
-         INNER JOIN (
-           SELECT beacon_id, gateway_id, MAX(id) as max_id
-           FROM raw_ble_observations
-           WHERE data_mode = 'LIVE' AND is_duplicate = 0
-           GROUP BY beacon_id, gateway_id
-         ) latest ON latest.max_id = r.id
-         LEFT JOIN gateways g ON g.gateway_id = r.gateway_id AND g.data_mode = 'LIVE'
-         LEFT JOIN zones z ON z.id = g.assigned_zone_id
-         LEFT JOIN assets a ON a.beacon_id = r.beacon_id AND a.data_mode = 'LIVE'
-         ORDER BY r.ts_utc DESC, r.rssi_dbm DESC`
-      : `SELECT r.id, r.beacon_id as tag_id, r.gateway_id, r.ts_utc as timestamp, r.raw_timestamp,
-                r.received_at_utc, r.rssi_dbm, r.temp_c, r.battery, r.tag_type, r.source_endpoint,
-                r.payload_json,
-                g.status as gateway_status, g.name as gateway_name, g.assigned_zone_id,
-                z.name as assigned_zone_name, z.zone_code as assigned_zone_code,
-                a.asset_id as bound_asset_id, a.name as bound_asset_name, a.asset_type as bound_asset_type,
-                a.workflow_status, a.zone_confidence
-         FROM raw_ble_observations r
-         INNER JOIN (
-           SELECT gateway_id, MAX(received_at_utc) as max_rec
-           FROM raw_ble_observations
-           WHERE data_mode = 'LIVE' AND is_duplicate = 0
-           GROUP BY gateway_id
-         ) gw_latest ON gw_latest.gateway_id = r.gateway_id AND gw_latest.max_rec = r.received_at_utc
-         INNER JOIN (
-           SELECT beacon_id, gateway_id, received_at_utc, MAX(id) as max_id
-           FROM raw_ble_observations
-           WHERE data_mode = 'LIVE' AND is_duplicate = 0
-           GROUP BY beacon_id, gateway_id, received_at_utc
-         ) latest ON latest.max_id = r.id
-         LEFT JOIN gateways g ON g.gateway_id = r.gateway_id AND g.data_mode = 'LIVE'
-         LEFT JOIN zones z ON z.id = g.assigned_zone_id
-         LEFT JOIN assets a ON a.beacon_id = r.beacon_id AND a.data_mode = 'LIVE'
-         ORDER BY r.ts_utc DESC, r.rssi_dbm DESC`;
+    let allRows: Array<Record<string, unknown>> = [];
+    if (hasSnapshot && summary.gatewayId && !isGatewayIgnored(summary.gatewayId)) {
+      const tagList = Array.from(summary.tagIds);
+      const blockSize = 300;
+      for (let i = 0; i < tagList.length; i += blockSize) {
+        const chunk = tagList.slice(i, i + blockSize);
+        const valueList = chunk.map(() => '(CAST(? AS TEXT))').join(', ');
+        const rowsChunk = db
+          .prepare(
+            `WITH snapshot_tags(beacon_id) AS (VALUES ${valueList})
+             SELECT r.id, r.beacon_id as tag_id, r.gateway_id, r.ts_utc as timestamp, r.raw_timestamp,
+                    r.received_at_utc, r.rssi_dbm, r.temp_c, r.battery, r.tag_type, r.source_endpoint,
+                    r.payload_json,
+                    g.status as gateway_status, g.name as gateway_name, g.assigned_zone_id,
+                    z.name as assigned_zone_name, z.zone_code as assigned_zone_code,
+                    a.asset_id as bound_asset_id, a.name as bound_asset_name, a.asset_type as bound_asset_type,
+                    a.workflow_status, a.zone_confidence
+             FROM raw_ble_observations r
+             INNER JOIN (
+               SELECT (
+                 SELECT r2.id
+                 FROM raw_ble_observations r2
+                 WHERE r2.data_mode = 'LIVE'
+                   AND r2.is_duplicate = 0
+                   AND r2.is_test_packet = 0
+                   AND r2.beacon_id = t.beacon_id
+                   AND r2.gateway_id = ?
+                 ORDER BY r2.id DESC
+                 LIMIT 1
+               ) AS max_id
+               FROM snapshot_tags t
+             ) latest ON latest.max_id = r.id
+             LEFT JOIN gateways g ON g.gateway_id = r.gateway_id AND g.data_mode = 'LIVE'
+             LEFT JOIN zones z ON z.id = g.assigned_zone_id
+             LEFT JOIN assets a ON a.beacon_id = r.beacon_id AND a.data_mode = 'LIVE'`
+          )
+          .all(...chunk, summary.gatewayId) as Array<Record<string, unknown>>;
+        allRows.push(...rowsChunk);
+      }
+      allRows.sort((a, b) => {
+        const tsCmp = String(b.timestamp || '').localeCompare(String(a.timestamp || ''));
+        return tsCmp !== 0 ? tsCmp : Number(b.rssi_dbm || -120) - Number(a.rssi_dbm || -120);
+      });
+    } else if (!hasSnapshot) {
+      allRows = db
+        .prepare(
+          `SELECT r.id, r.beacon_id as tag_id, r.gateway_id, r.ts_utc as timestamp, r.raw_timestamp,
+                  r.received_at_utc, r.rssi_dbm, r.temp_c, r.battery, r.tag_type, r.source_endpoint,
+                  r.payload_json,
+                  g.status as gateway_status, g.name as gateway_name, g.assigned_zone_id,
+                  z.name as assigned_zone_name, z.zone_code as assigned_zone_code,
+                  a.asset_id as bound_asset_id, a.name as bound_asset_name, a.asset_type as bound_asset_type,
+                  a.workflow_status, a.zone_confidence
+           FROM telemetry_ble_observations r
+           INNER JOIN (
+             SELECT gateway_id, MAX(received_at_utc) as max_rec
+             FROM telemetry_ble_observations
+             WHERE data_mode = 'LIVE' AND is_duplicate = 0
+             GROUP BY gateway_id
+           ) gw_latest ON gw_latest.gateway_id = r.gateway_id AND gw_latest.max_rec = r.received_at_utc
+           INNER JOIN (
+             SELECT beacon_id, gateway_id, received_at_utc, MAX(id) as max_id
+             FROM telemetry_ble_observations
+             WHERE data_mode = 'LIVE' AND is_duplicate = 0
+             GROUP BY beacon_id, gateway_id, received_at_utc
+           ) latest ON latest.max_id = r.id
+           LEFT JOIN gateways g ON g.gateway_id = r.gateway_id AND g.data_mode = 'LIVE'
+           LEFT JOIN zones z ON z.id = g.assigned_zone_id
+           LEFT JOIN assets a ON a.beacon_id = r.beacon_id AND a.data_mode = 'LIVE'
+           ORDER BY r.ts_utc DESC, r.rssi_dbm DESC`
+        )
+        .all() as Array<Record<string, unknown>>;
+    }
 
-    const allRows = db.prepare(querySql).all() as Array<Record<string, unknown>>;
     const rows = allRows
       .filter((r) => {
         const gwId = String(r.gateway_id);
@@ -1160,12 +1195,15 @@ class GatewayApiService {
     });
   }
 
-  getDataSufficiencyReport(mode: DataMode) {
-    const totalObs = (
-      db.prepare('SELECT COUNT(*) as c FROM raw_ble_observations WHERE data_mode = ? AND is_duplicate = 0').get(mode) as {
-        c: number;
-      }
-    ).c;
+  getDataSufficiencyReport(mode: DataMode, knownTotalObs?: number) {
+    const totalObs =
+      knownTotalObs !== undefined
+        ? knownTotalObs
+        : (
+            db.prepare('SELECT COUNT(*) as c FROM telemetry_ble_observations WHERE data_mode = ? AND is_duplicate = 0').get(mode) as {
+              c: number;
+            }
+          ).c;
     const totalGateways = (
       db.prepare('SELECT COUNT(*) as c FROM gateways WHERE data_mode = ?').get(mode) as { c: number }
     ).c;

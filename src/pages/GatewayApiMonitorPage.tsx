@@ -48,7 +48,7 @@ export const GatewayApiMonitorPage: React.FC = () => {
   const [showConfig, setShowConfig] = useState(false);
   const [baseUrlInput, setBaseUrlInput] = useState('');
   const [timeoutInput, setTimeoutInput] = useState(10000);
-  const [pollIntervalInput, setPollIntervalInput] = useState(10000);
+  const [pollIntervalInput, setPollIntervalInput] = useState(5000);
   const [autoPollInput, setAutoPollInput] = useState(true);
   const [authTypeInput, setAuthTypeInput] = useState<GatewayApiConfig['auth_type']>('none');
   const [authHeaderInput, setAuthHeaderInput] = useState('Authorization');
@@ -98,6 +98,11 @@ export const GatewayApiMonitorPage: React.FC = () => {
     loadStatus();
   }, [loadStatus, refreshTick]);
 
+  useEffect(() => {
+    const timer = setInterval(() => { if (!document.hidden) void loadStatus(); }, 5000);
+    return () => clearInterval(timer);
+  }, [loadStatus]);
+
   const handleTestEndpoint = async (endpointKey: GatewayApiEndpointKey | 'all') => {
     setTestingKey(endpointKey);
     try {
@@ -113,7 +118,7 @@ export const GatewayApiMonitorPage: React.FC = () => {
       setSufficiency(res.dataSufficiency);
       triggerRefresh();
       if (endpointKey === 'all') {
-        notify('info', 'Completed connectivity test across all 4 Gateway REST API endpoints.');
+        notify('info', 'Completed connectivity test across both BLE endpoints.');
       } else if (res.result) {
         if (res.result.status === 'CONNECTED') {
           notify('success', `${endpointKey}: HTTP ${res.result.http_status} (${res.result.response_time_ms}ms) — ${res.result.records_received} records received.`);
@@ -149,11 +154,11 @@ export const GatewayApiMonitorPage: React.FC = () => {
       if (res.skipped) {
         notify('info', res.reason || 'Refresh already running');
       } else if (res.results?.some((result) => result.last_error)) {
-        notify('error', res.results.find((result) => result.last_error)?.last_error || 'BLE Latest Telemetry API request failed.');
+        notify('error', res.results.find((result) => result.last_error)?.last_error || 'BLE telemetry APIs request failed.');
       } else if (res.results?.some((result) => result.status === 'NO DATA')) {
-        notify('warning', 'The BLE Latest Telemetry API returned no usable records.');
+        notify('warning', 'The BLE telemetry APIs returned no usable records.');
       } else {
-        notify('success', 'Refreshed BLE Latest Telemetry API.');
+        notify('success', 'Refreshed BLE telemetry APIs.');
       }
     } catch (err) {
       notify('error', err instanceof Error ? err.message : 'Failed to refresh Gateway APIs');
@@ -291,10 +296,10 @@ export const GatewayApiMonitorPage: React.FC = () => {
             <button
               type="button"
               disabled={testingKey !== null || refreshingAll}
-              onClick={() => handleTestEndpoint('ble_latest')}
+              onClick={() => handleTestEndpoint('all')}
               className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg disabled:opacity-50"
             >
-              <Play className="w-3.5 h-3.5" /> {testingKey === 'ble_latest' ? 'Testing...' : 'Test API'}
+              <Play className="w-3.5 h-3.5" /> {testingKey === 'all' ? 'Testing...' : 'Test both APIs'}
             </button>
           )}
           <button
@@ -317,7 +322,7 @@ export const GatewayApiMonitorPage: React.FC = () => {
             {connectedCount} / {endpoints.length || 1}
           </div>
           <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            {errorCount > 0 ? `${errorCount} endpoint error` : 'BLE Latest REST feed'}
+            {errorCount > 0 ? `${errorCount} endpoint error` : 'BLE latest and history'}
           </div>
         </div>
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-xs">
@@ -346,7 +351,7 @@ export const GatewayApiMonitorPage: React.FC = () => {
             <StatusLabel label={sufficiency?.status || 'Data Insufficient'} />
           </div>
           <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
-            Poll: {config?.auto_poll_enabled ? `Every ${Math.round((config.poll_interval_ms || 10000) / 1000)}s` : 'Manual'} · Timeout {config?.timeout_ms || 10000}ms
+            Poll: {config?.auto_poll_enabled ? `Every ${Math.round((config.poll_interval_ms || 5000) / 1000)}s` : 'Manual'} · Timeout {config?.timeout_ms || 10000}ms
           </div>
         </div>
       </div>
@@ -416,7 +421,7 @@ export const GatewayApiMonitorPage: React.FC = () => {
                 className="w-full font-mono text-xs border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
               />
               <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                Live telemetry is ingested exclusively from this BLE Latest API endpoint (<code className="font-mono">https://gateway.apertureventurestudio.com/api/v1/gateway/ble/telemetry/latest</code>).
+                The gateway supplies both BLE latest telemetry and history.
               </p>
             </div>
             <div className="grid grid-cols-2 gap-3">

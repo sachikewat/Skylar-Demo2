@@ -272,6 +272,7 @@ export interface Anomaly {
 export interface EtaPrediction {
   training_sample_count?: number;
   stage_sample_count?: number;
+  conditional_on_zone?: boolean;
   receiving_stage_forecast?: {
     remaining_seconds: number;
     comparable_samples: number;

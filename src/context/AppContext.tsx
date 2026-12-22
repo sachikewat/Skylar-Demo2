@@ -25,6 +25,7 @@ export type NavPageId =
   | 'eta'
   | 'congestion'
   | 'forecast-performance'
+  | 'demo2-intelligence'
   | 'reports'
   | 'events'
   | 'explorer'
@@ -380,6 +381,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     let alive = true;
+    let hasConnectedOnce = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let wsRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -415,7 +417,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ws.onopen = () => {
         if (alive) {
           setWsConnected(true);
-          scheduleWsRefresh();
+          if (hasConnectedOnce) {
+            scheduleWsRefresh();
+          }
+          hasConnectedOnce = true;
         }
       };
 
@@ -562,7 +567,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     void refreshSimulator(dataMode);
   }, [user, dataMode, refreshTick, syncAlerts, refreshSystemStatus, refreshSimulator]);
 
-  // Periodic background health, heartbeat freshness, and alert sync every 8s
+  // Periodic background health, heartbeat freshness, and alert sync every 5s
   useEffect(() => {
     if (!user) return;
     const timer = setInterval(() => {
@@ -570,7 +575,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const activeMode = getApiMode();
       void refreshSystemStatus(activeMode);
       void syncAlerts(activeMode);
-    }, 8000);
+    }, 5000);
     return () => clearInterval(timer);
   }, [user, dataMode, refreshSystemStatus, syncAlerts]);
 

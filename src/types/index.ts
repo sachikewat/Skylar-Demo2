@@ -916,6 +916,7 @@ export interface ModelPerformanceDashboardResponse {
   latest_attempt: PersistedEvaluationRun | null;
   evaluation_history: PersistedEvaluationRun[];
   ground_truth_sessions: Array<{
+    ended_at_utc?: string | null;
     id: number;
     session_name: string;
     dataset_source: DatasetSource;

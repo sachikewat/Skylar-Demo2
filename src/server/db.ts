@@ -129,11 +129,14 @@ function openHealthyDatabase(dbPath: string): Database.Database {
   let conn = new Database(dbPath);
   let healthy = true;
   try {
-    const check = conn.prepare('PRAGMA quick_check(1)').get() as Record<string, string> | undefined;
-    const status = check ? Object.values(check)[0] : 'unknown';
-    if (status !== 'ok') {
-      healthy = false;
-    } else {
+    const fileSize = fs.existsSync(dbPath) ? fs.statSync(dbPath).size : 0;
+    const runDeepCheck = process.env.DB_STARTUP_CHECK === 'true' || fileSize < 64 * 1024 * 1024;
+    if (runDeepCheck) {
+      const check = conn.prepare('PRAGMA quick_check(1)').get() as Record<string, string> | undefined;
+      const status = check ? Object.values(check)[0] : 'unknown';
+      if (status !== 'ok') healthy = false;
+    }
+    if (healthy) {
       const hasRaw = conn
         .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='raw_ble_observations'")
         .get();
@@ -162,6 +165,14 @@ function openHealthyDatabase(dbPath: string): Database.Database {
 
 const databaseUrl = process.env.DATABASE_URL?.trim();
 export const databaseBackend = databaseUrl ? 'postgres' : 'sqlite';
+
+let dbMutationEpoch = 0;
+export function getDbMutationEpoch(): number {
+  return dbMutationEpoch;
+}
+export function bumpDbMutationEpoch(): void {
+  dbMutationEpoch += 1;
+}
 if (databaseUrl) console.log('[DB] Opening PostgreSQL storage');
 // The query methods used here share the synchronous SQLite statement interface.
 export const db = databaseUrl
@@ -818,6 +829,28 @@ export function runMigrations() {
       PRIMARY KEY(task_id, zone_id)
     );
 
+    CREATE TABLE IF NOT EXISTS live_zone_count_checks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      zone_id INTEGER NOT NULL REFERENCES zones(id) ON DELETE CASCADE,
+      observed_at_utc TEXT NOT NULL,
+      observed_count INTEGER NOT NULL,
+      sensor_count INTEGER NOT NULL,
+      sensor_snapshot_at_utc TEXT NOT NULL,
+      operator TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS live_route_trials (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      asset_id TEXT NOT NULL,
+      origin_name TEXT NOT NULL,
+      destination_name TEXT NOT NULL,
+      baseline_path_json TEXT NOT NULL,
+      recommended_path_json TEXT NOT NULL,
+      baseline_seconds INTEGER NOT NULL,
+      recommended_seconds INTEGER NOT NULL,
+      observed_at_utc TEXT NOT NULL,
+      operator TEXT NOT NULL
+    );
+
     -- 38. wms_asn_imports (WMS / Advance Shipping Notice asset imports for onboarding Step 3)
     CREATE TABLE IF NOT EXISTS wms_asn_imports (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1275,6 +1308,7 @@ export function purgeLiveGatewayData(gatewayId: string): void {
     }
   });
   tx();
+  bumpDbMutationEpoch();
 }
 
 const KNOWN_DEFAULT_PASSWORDS = [
@@ -1964,6 +1998,7 @@ export function resetDemoData() {
   });
 
   tx();
+  bumpDbMutationEpoch();
 }
 
 function initializeSchemaAndSeed() {

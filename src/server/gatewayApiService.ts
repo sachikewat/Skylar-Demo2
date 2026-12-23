@@ -1,4 +1,4 @@
-import { setImmediate as yieldToRequests } from 'node:timers/promises';
+const yieldToRequests = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 import {
   db,
   getGatewayZonesMap,
@@ -733,7 +733,7 @@ class GatewayApiService {
            last_success_utc = CASE WHEN ? = 1 THEN ? ELSE last_success_utc END,
            last_attempt_utc = ?,
            last_error = ?,
-           raw_response_json = CASE WHEN ? IS NOT NULL THEN ? ELSE raw_response_json END,
+           raw_response_json = CASE WHEN ? IS NOT NULL AND COALESCE(raw_response_json, '') <> ? THEN ? ELSE raw_response_json END,
            normalized_preview_json = ?
        WHERE endpoint_key = ?`
     ).run(
@@ -746,6 +746,7 @@ class GatewayApiService {
       attemptUtc,
       lastError,
       storedRawText,
+      storedRawText ?? '',
       storedRawText,
       JSON.stringify(normalizedPreview),
       endpointKey
@@ -1021,16 +1022,16 @@ class GatewayApiService {
     const cfg = this.getConfig();
     if (!cfg.auto_poll_enabled) return;
 
-    // Initial sync shortly after boot without blocking startup
+    // Poll only ble_latest in the background to prevent multi-thousand-row ble_history loops from blocking the server.
     this.initialPollTimer = setTimeout(() => {
       this.initialPollTimer = null;
-      this.refreshAllEndpoints(true).catch(() => {});
+      this.refreshAllEndpoints(false).catch(() => {});
     }, 1500);
 
     const intervalMs = Math.min(120000, Math.max(5000, cfg.poll_interval_ms || 5000));
     this.pollTimer = setInterval(() => {
       if (!this.getConfig().auto_poll_enabled) return;
-      this.refreshAllEndpoints(true).catch(() => {});
+      this.refreshAllEndpoints(false).catch(() => {});
     }, intervalMs);
   }
 

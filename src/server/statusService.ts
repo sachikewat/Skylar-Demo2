@@ -1,4 +1,4 @@
-import { db } from './db.ts';
+import { db, databaseBackend, getDbMutationEpoch } from './db.ts';
 import { createAlertWithCooldown, logGatewayEvent } from './analytics.ts';
 import { realtimeHub } from './realtime.ts';
 import { GATEWAY_OFFLINE_DEFAULT_SEC, GATEWAY_STALE_DEFAULT_SEC, getGatewayOfflineWindowSec } from '../lib/telemetryThresholds.ts';
@@ -71,6 +71,50 @@ function parseMs(iso: string | null | undefined): number {
   return Number.isFinite(ms) ? ms : 0;
 }
 
+const obsCountCache = new Map<DataMode, { epoch: number; dataVersion: number; maxFutureMs: number; totalObs: number }>();
+
+function getQualifyingObservationCount(mode: DataMode, nowMs: number, nowUtc: string): number {
+  const epoch = getDbMutationEpoch();
+  const dataVersion =
+    databaseBackend === 'sqlite' ? Number(db.pragma('data_version', { simple: true }) ?? 0) : epoch;
+  const cached = obsCountCache.get(mode);
+  if (
+    cached &&
+    cached.epoch === epoch &&
+    cached.dataVersion === dataVersion &&
+    (cached.maxFutureMs === 0 || nowMs < cached.maxFutureMs)
+  ) {
+    return cached.totalObs;
+  }
+
+  const totalObs = (
+    db
+      .prepare(
+        `SELECT COUNT(*) as total_obs
+         FROM raw_ble_observations
+         WHERE data_mode = ? AND is_duplicate = 0 AND is_test_packet = 0 AND is_out_of_order = 0 AND ts_utc <= ? AND received_at_utc <= ?`
+      )
+      .get(mode, nowUtc, nowUtc) as { total_obs: number }
+  ).total_obs;
+
+  const futureRow = db
+    .prepare(
+      `SELECT MIN(ts_utc) as min_future_ts
+       FROM raw_ble_observations
+       WHERE data_mode = ? AND is_duplicate = 0 AND is_test_packet = 0 AND is_out_of_order = 0 AND ts_utc > ?`
+    )
+    .get(mode, nowUtc) as { min_future_ts: string | null } | undefined;
+  const futureMs = futureRow?.min_future_ts ? Date.parse(futureRow.min_future_ts) : 0;
+
+  obsCountCache.set(mode, {
+    epoch,
+    dataVersion,
+    maxFutureMs: Number.isFinite(futureMs) ? futureMs : 0,
+    totalObs,
+  });
+  return totalObs;
+}
+
 /**
  * Computes authoritative system/device telemetry status from actual gateway heartbeats
  * and observation freshness — never from static connection config alone.
@@ -126,13 +170,7 @@ export function getSystemStatusSummary(
     packet_received_at_utc: string | null;
   }>;
   const obsStats = includeObservationCount
-    ? (db
-        .prepare(
-          `SELECT COUNT(*) as total_obs
-           FROM raw_ble_observations
-           WHERE data_mode = ? AND is_duplicate = 0 AND is_test_packet = 0 AND is_out_of_order = 0 AND ts_utc <= ? AND received_at_utc <= ?`
-        )
-        .get(mode, nowUtc, nowUtc) as { total_obs: number })
+    ? { total_obs: getQualifyingObservationCount(mode, nowMs, nowUtc) }
     : { total_obs: 0 };
 
   const details: GatewayConnectivityDetail[] = [];

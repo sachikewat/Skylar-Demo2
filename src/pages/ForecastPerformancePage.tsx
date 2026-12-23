@@ -120,19 +120,26 @@ const SESSION_IMPORT_TEMPLATE = JSON.stringify(
   2
 );
 
+import type { liveValidationQuality } from '../server/liveValidationQuality.ts';
+
+type LiveQuality = ReturnType<typeof liveValidationQuality>;
+
 export const ForecastPerformancePage: React.FC = () => {
-  const { dataMode, refreshTick, notify, user } = useApp();
+  const { dataMode, refreshTick, notify, user, confirmAction } = useApp();
   const canManageModels = hasPermission(user, 'write:settings');
 
-  const [splitBy, setSplitBy] = useState<'day' | 'site' | 'location'>('day');
+  const [splitBy, setSplitBy] = useState<'day' | 'site' | 'location' | 'session' | 'asset'>('day');
   const [evaluating, setEvaluating] = useState(false);
   const [rebuilding, setRebuilding] = useState(false);
   const [runbookOpen, setRunbookOpen] = useState(false);
 
   const fetchPerformance = useCallback(async (mode: 'LIVE' | 'DEMO') => {
-    return apiFetch<ModelPerformanceDashboardResponse>('/api/model-performance', {
-      modeOverride: mode,
-    });
+    const options = { modeOverride: mode };
+    const [performance, quality] = await Promise.all([
+      apiFetch<ModelPerformanceDashboardResponse>('/api/model-performance', options),
+      mode === 'LIVE' ? apiFetch<LiveQuality>('/api/validation/live-quality', options).catch(() => null) : null,
+    ]);
+    return { ...performance, quality };
   }, []);
 
   const { data, loading, refreshing, error, reload } = useModeData(fetchPerformance, {
@@ -151,7 +158,7 @@ export const ForecastPerformancePage: React.FC = () => {
         method: 'POST',
         modeOverride: dataMode,
         body: JSON.stringify({
-          split_by: splitBy,
+          split_by: dataMode === 'DEMO' && (splitBy === 'session' || splitBy === 'asset') ? 'day' : splitBy,
           dataset_source: dataMode === 'DEMO' ? 'SIMULATED' : 'REAL',
         }),
       });
@@ -210,12 +217,13 @@ export const ForecastPerformancePage: React.FC = () => {
                 <span className="font-medium text-slate-700">Held-out split</span>
                 <select
                   aria-label="Held-out grouping strategy"
-                  value={splitBy}
-                  onChange={(e) => setSplitBy(e.target.value as 'day' | 'site' | 'location')}
+                  value={dataMode === 'DEMO' && (splitBy === 'session' || splitBy === 'asset') ? 'day' : splitBy}
+                  onChange={(e) => setSplitBy(e.target.value as typeof splitBy)}
                   className="rounded bg-transparent font-semibold text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D597C]"
                 >
                   <option value="day">By Day</option>
                   <option value="site">By Site</option>
+                  {dataMode === 'LIVE' && <><option value="session">By entire session</option><option value="asset">By physical asset</option></>}
                   <option value="location">By Location</option>
                 </select>
               </label>
@@ -921,6 +929,21 @@ export const ForecastPerformancePage: React.FC = () => {
               )}
             </section>
 
+            {dataMode === 'LIVE' && <section className="app-panel space-y-2 p-4 text-sm">
+              <h2 className="font-bold">Live validation quality</h2>
+              {data.quality ? <>
+                <p>{data.quality.closedSessions} closed sessions · {data.quality.labelledRows} observations · {data.quality.unmatchedZones} without a recent zone estimate</p>
+                <p>Mean detection delay: {data.quality.meanDetectionSeconds === null ? 'Awaiting detected, labelled anomalies' : data.quality.meanDetectionSeconds.toFixed(1) + ' s'}</p>
+                <p>False alerts per audited asset-hour: {data.quality.falseAlertsPerAuditedAssetHour === null ? 'Awaiting covered label windows' : data.quality.falseAlertsPerAuditedAssetHour.toFixed(2)}</p>
+                <p>Estimated packet gaps in recent sample: {data.quality.packetGapEstimate.estimatedMissing ?? 'Unavailable'} · {data.quality.packetGapEstimate.packets} packets. Gap estimates use the ingest cadence assumption. A measured loss rate needs independent packet counts.</p>
+                <h3 className="font-semibold">Zone confusion</h3>
+                {data.quality.zoneConfusion.length ? <table className="w-full text-left text-xs">
+                  <thead><tr><th>Observed zone</th><th>Estimated zone</th><th>Count</th></tr></thead>
+                  <tbody>{data.quality.zoneConfusion.map(cell => <tr key={cell.actual + ':' + cell.predicted}>
+                    <td>{cell.actual}</td><td>{cell.predicted}</td><td>{cell.count}</td>
+                  </tr>)}</tbody></table> : <p>Import and close an independently labelled Live session.</p>}
+              </> : <p>Live quality report unavailable. Refresh to retry.</p>}
+            </section>}
             <section className="app-panel overflow-hidden">
               <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
                 <h2 className="text-sm font-bold text-slate-950">
@@ -944,6 +967,7 @@ export const ForecastPerformancePage: React.FC = () => {
                         <th scope="col" className="py-2 px-3">Source</th>
                         <th scope="col" className="py-2 px-3 text-right">Rows</th>
                         <th scope="col" className="py-2 px-4 text-right">Recorded</th>
+                        {dataMode === 'LIVE' && <th scope="col" className="py-2 px-4">Status</th>}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -960,6 +984,15 @@ export const ForecastPerformancePage: React.FC = () => {
                           <td className="py-2 px-4 text-right font-mono text-slate-600 whitespace-nowrap">
                             {formatLocalTime(s.created_at_utc)}
                           </td>
+                          {dataMode === 'LIVE' && <td className="py-2 px-4">
+                            {s.ended_at_utc ? 'Closed' : canManageModels ? <button type="button" className="font-semibold text-[#0D597C] underline"
+                              onClick={() => confirmAction({ title: 'Close verification session', message: 'Use the recorded observation span for Live validation.',
+                                confirmLabel: 'Close session', onConfirm: () => {
+                                  void apiFetch('/api/validation/sessions/' + s.id + '/close', { method: 'POST', modeOverride: 'LIVE' })
+                                    .then(() => { notify('success', 'Live verification session closed.'); return reload(); })
+                                    .catch(err => notify('error', err instanceof Error ? err.message : 'Session closeout failed.'));
+                                } })}>Close session</button> : 'Open'}
+                          </td>}
                         </tr>
                       ))}
                     </tbody>

@@ -556,6 +556,9 @@ class LiveGatewayManager {
           password,
         });
 
+        // Track even a failed initial dial so switching protocols cancels its reconnect loop.
+        this.mqttClients.set(gatewayId, client);
+        const isCurrent = () => this.mqttClients.get(gatewayId) === client;
         const finish = (status: string, message: string) => {
           if (settled) return;
           settled = true;
@@ -563,8 +566,9 @@ class LiveGatewayManager {
         };
 
         client.on('connect', () => {
-          this.mqttClients.set(gatewayId, client);
+          if (!isCurrent()) return;
           client.subscribe(topic, (err) => {
+            if (!isCurrent()) return;
             const now = new Date().toISOString();
             if (err) {
               db.prepare("UPDATE gateways SET status = 'ERROR', last_error_utc = ?, connection_error = ? WHERE gateway_id = ? AND data_mode = 'LIVE'").run(now, err.message, gatewayId);
@@ -582,6 +586,7 @@ class LiveGatewayManager {
         });
 
         client.on('message', async (t, payload) => {
+          if (!isCurrent()) return;
           try {
             const rawStr = payload.toString();
             const batch = normalizeGaoIngestion(rawStr, {
@@ -616,27 +621,26 @@ class LiveGatewayManager {
         });
 
         client.on('error', (err) => {
+          if (!isCurrent()) return;
           const now = new Date().toISOString();
           db.prepare("UPDATE gateways SET status = 'ERROR', last_error_utc = ?, connection_error = ? WHERE gateway_id = ? AND data_mode = 'LIVE'").run(now, err.message, gatewayId);
           logGatewayEvent({ gatewayId, eventType: 'MQTT_ERROR', status: 'ERROR', message: err.message, dataMode: 'LIVE' });
           realtimeHub.broadcast('gateway:status', { gateway_id: gatewayId, status: 'ERROR' }, 'LIVE');
-          if (!gw.auto_reconnect) {
-            client.end(true);
-            this.mqttClients.delete(gatewayId);
-          }
+          if (!gw.auto_reconnect) this.cleanupConnectionHandles(gatewayId);
           finish('ERROR', `MQTT connection failed: ${err.message}`);
         });
 
         setTimeout(() => {
+          if (!isCurrent()) {
+            finish('OFFLINE', 'MQTT connection was superseded.');
+            return;
+          }
           if (!settled) {
             const msg = `MQTT connection timed out after ${gw.timeout_ms || 5000}ms`;
             db.prepare("UPDATE gateways SET status = 'ERROR', last_error_utc = ?, connection_error = ? WHERE gateway_id = ? AND data_mode = 'LIVE'").run(new Date().toISOString(), msg, gatewayId);
             logGatewayEvent({ gatewayId, eventType: 'MQTT_TIMEOUT', status: 'ERROR', message: msg, dataMode: 'LIVE' });
             realtimeHub.broadcast('gateway:status', { gateway_id: gatewayId, status: 'ERROR' }, 'LIVE');
-            if (!gw.auto_reconnect) {
-              client.end(true);
-              this.mqttClients.delete(gatewayId);
-            }
+            if (!gw.auto_reconnect) this.cleanupConnectionHandles(gatewayId);
             finish('ERROR', msg);
           }
         }, (gw.timeout_ms || 5000) + 500);
@@ -717,11 +721,15 @@ class LiveGatewayManager {
     return { status: 'ERROR', message: msg };
   }
 
+  stopPreviousTransport(gatewayId: string) {
+    this.cleanupConnectionHandles(gatewayId);
+  }
+
   private cleanupConnectionHandles(gatewayId: string) {
     const client = this.mqttClients.get(gatewayId);
     if (client) {
-      client.end(true);
       this.mqttClients.delete(gatewayId);
+      client.end(true);
     }
     const poller = this.httpPollers.get(gatewayId);
     if (poller) {

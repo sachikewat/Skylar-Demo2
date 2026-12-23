@@ -754,3 +754,91 @@ test('Demo 2 route records and cart tasks are mode-scoped and require operator c
     await server.stop();
   }
 });
+
+test('Live decision evidence validates physical counts and reports paired measured route savings', async () => {
+  const dataDir = createTempDataDir();
+  const server = await startTestServer({ DATA_DIR: dataDir });
+  try {
+    const token = await loginAdmin(server.baseUrl);
+    const headers = { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' };
+    const request = (path: string, method = 'GET', body?: object) =>
+      fetch(server.baseUrl + '/api/demo2/' + path, { headers, method, body: body ? JSON.stringify(body) : undefined });
+    const polling = await fetch(server.baseUrl + '/api/gateway-api/config?mode=LIVE', {
+      method: 'PUT', headers, body: JSON.stringify({ auto_poll_enabled: false }),
+    });
+    assert.equal(polling.status, 200, await polling.clone().text());
+    const sqlite = new Database(path.join(dataDir, 'ble_analytics.db'));
+    let receiving: number, storage: number, dispatch: number;
+    try {
+      const names = new Map((sqlite.prepare("SELECT id,name FROM zones WHERE data_mode='LIVE'").all() as {id: number; name: string}[])
+        .map(zone => [zone.name, zone.id]));
+      receiving = names.get('Receiving')!;
+      storage = names.get('Storage')!;
+      dispatch = names.get('Dispatch')!;
+      const ts = new Date(Date.now() - 5_000).toISOString();
+      sqlite.prepare("INSERT INTO assets(asset_id,name,asset_type,data_mode,created_at) VALUES('TRIAL-CART','Test Cart','Cart','LIVE',?)").run(ts);
+      sqlite.prepare("INSERT INTO congestion_predictions(zone_id,occupancy_count,ts_utc,model_version,data_mode) VALUES(?,2,?,'fixture','LIVE')").run(receiving, ts);
+    } finally { sqlite.close(); }
+    assert.equal((await request('zone-count?mode=DEMO','POST',{zoneId: receiving, actualCount: 3})).status,400);
+    const count = await request('zone-count?mode=LIVE','POST',{zoneId: receiving, actualCount: 3});
+    assert.equal(count.status,201,await count.clone().text());
+    assert.deepEqual(await count.json(),{ observedCount: 3, sensorCount: 2 });
+    for (const [from,to,seconds] of [[receiving,storage,30],[storage,dispatch,30],[receiving,dispatch,20]]) {
+      assert.equal((await request('route-edge?mode=LIVE','PUT',{from,to,distance:10,seconds})).status,200);
+    }
+    for (const seconds of [38,41,40]) {
+      const response = await request('route-trial?mode=LIVE','POST',{assetId:'TRIAL-CART',from:'Receiving',to:'Dispatch',
+        baselinePath:['Receiving','Storage','Dispatch'],recommendedPath:['Receiving','Dispatch'],baselineSeconds:60,recommendedSeconds:seconds});
+      assert.equal(response.status,201,await response.clone().text());
+    }
+    const route = await (await request('route?mode=LIVE&from=Receiving&to=Dispatch')).json();
+    assert.deepEqual(route.recommended_route,['Receiving','Dispatch']);
+    assert.equal(route.measuredComparison.medianSavingsSeconds,20);
+    assert.equal(route.measuredComparison.pairedTrials,3);
+    const info = await (await request('intelligence?mode=LIVE')).json();
+    assert.equal(info.congestion.find((row: {name: string}) => row.name === 'Receiving').liveEvidence.meanAbsoluteCountError,1);
+    assert.equal(info.evaluation.compared,0);
+    const demo = await (await request('intelligence?mode=DEMO')).json();
+    assert.equal(demo.evaluation,null);
+    assert.ok(demo.congestion.every((row: {liveEvidence: unknown}) => row.liveEvidence === null));
+  } finally { await server.stop(); }
+});
+
+test('Live validation closeout enables quality reporting and strict holdouts', async () => {
+ const dir = createTempDataDir();
+ const server = await startTestServer({ DATA_DIR: dir });
+ try {
+  const token = await loginAdmin(server.baseUrl);
+  const headers = { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' };
+  const post = (path: string, body: object) => fetch(server.baseUrl + '/api/' + path, { method:'POST', headers, body:JSON.stringify(body) });
+  const at = new Date(Date.now() - 60_000).toISOString();
+  const later = new Date(Date.now() - 45_000).toISOString();
+  const fixture = new Database(path.join(dir,'ble_analytics.db'));
+  try {
+    fixture.prepare("INSERT INTO assets(asset_id,name,asset_type,data_mode,created_at) VALUES('AUDIT-CART','Audit cart','Cart','LIVE',?)").run(at);
+  } finally { fixture.close(); }
+  const imported = await post('validation/sessions?mode=LIVE', { session_name:'Fixture', observations: [
+    { asset_id:'AUDIT-CART', true_zone_name:'Storage', observed_at_utc:at, is_anomaly:false },
+    { asset_id:'AUDIT-CART', true_zone_name:'Storage', observed_at_utc:later, is_anomaly:false },
+  ] });
+  assert.equal(imported.status,201);
+  const id = (await imported.json()).session_id;
+  assert.equal((await post('validation/sessions/'+id+'/close?mode=DEMO',{})).status,400);
+  for (let i=0;i<2;i++) {
+    const closed = await post('validation/sessions/'+id+'/close?mode=LIVE',{});
+    assert.equal(closed.status,200);
+    assert.equal((await closed.json()).ended_at_utc,later);
+  }
+  const result = await (await fetch(server.baseUrl+'/api/validation/live-quality?mode=LIVE',{headers})).json();
+  assert.equal(result.closedSessions,1);
+  assert.equal(result.labelledRows,2);
+  assert.deepEqual(result.zoneConfusion,[{actual:'Storage',predicted:'Unobserved',count:2}]);
+  const evaluation = await (await post('validation/evaluate?mode=LIVE',{split_by:'session'})).json();
+  assert.equal(evaluation.eval_size,0);
+  const decision = await (await fetch(server.baseUrl+'/api/v1/live/assets/AUDIT-CART/decisions?mode=LIVE',{headers})).json();
+  assert.equal(decision.schema_version,'1.0');
+  assert.equal(decision.asset_id,'AUDIT-CART');
+  assert.equal(decision.eta_seconds,null);
+  assert.deepEqual(decision.zone_probs,{});
+ } finally { await server.stop(); }
+});

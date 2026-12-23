@@ -1,11 +1,14 @@
 import { OPERATOR_ZONE_CONFIDENCE_FLOOR } from '../lib/telemetryThresholds.ts';
+import { evaluateLiveSequence, liveCongestionEvidence, liveSequenceEvidence, liveUtilizationOutlook } from './liveDecisionEvidence.ts';
+import { evaluateLiveDispatchEta } from './forecastHistory.ts';
+import { getSetting } from './analytics.ts';
 import { db } from './db.ts';
 import { isFreshGatewayApiPacket } from './analytics.ts';
 import { computeAssetUtilizationMetrics, computeRouteRecommendation } from './p1Engine.ts';
 import type { DataMode } from '../types/index.ts';
 
 type Zone = { id: number; name: string };
-type Cart = { asset_id: string; name: string; beacon_id: string | null; zone_id: number | null; zone_name: string | null;
+type Cart = { asset_id: string; asset_type: string; name: string; beacon_id: string | null; zone_id: number | null; zone_name: string | null;
   last_seen_utc: string | null; zone_confidence: number; location_uncertainty: string | null; movement_status: string; zone_entered_at_utc: string | null };
 type Task = { id: number; asset_id: string; target_zone_id: number; started_at: string; completed_at: string | null; operator: string };
 type Move = { asset_id: string; from_zone_id: number; to_zone_id: number; transition_ts_utc: string; confidence: number };
@@ -41,7 +44,7 @@ export function getDemo2Intelligence(mode: DataMode, targetZoneId?: number) {
   const zones = db.prepare('SELECT id, name FROM zones WHERE data_mode = ? ORDER BY name').all(mode) as Zone[];
   const zoneById = new Map(zones.map(zone => [zone.id, zone.name]));
   const zoneName = (id: number | null) => id === null ? null : zoneById.get(id) ?? null;
-  const carts = db.prepare(`SELECT a.asset_id, a.name, a.beacon_id, a.current_zone_id AS zone_id, z.name AS zone_name,
+  const carts = db.prepare(`SELECT a.asset_id, a.asset_type, a.name, a.beacon_id, a.current_zone_id AS zone_id, z.name AS zone_name,
     a.last_seen_utc, a.zone_confidence, a.location_uncertainty, a.movement_status, a.zone_entered_at_utc
     FROM assets a LEFT JOIN zones z ON z.id = a.current_zone_id AND z.data_mode = a.data_mode
     WHERE a.data_mode = ? ORDER BY a.asset_id`).all(mode) as Cart[];
@@ -70,6 +73,7 @@ export function getDemo2Intelligence(mode: DataMode, targetZoneId?: number) {
   const queryDwell = db.prepare(`SELECT m.dwell_in_prev_sec
     FROM movement_history m WHERE m.data_mode = ? AND m.asset_id = ? AND m.from_zone_id = ? AND m.dwell_in_prev_sec > 0 ORDER BY m.transition_ts_utc DESC LIMIT 50`);
 
+  const sequence = mode === 'LIVE' ? liveSequenceEvidence(now) : null;
   const assets = carts.map(cart => {
     const own = moves.filter(row => row.asset_id === cart.asset_id);
     const task = tasks.find(row => row.asset_id === cart.asset_id && !row.completed_at);
@@ -116,6 +120,7 @@ export function getDemo2Intelligence(mode: DataMode, targetZoneId?: number) {
     const dispatchConditional = mode === 'LIVE' && dispatchSeconds !== null && !confident;
     const etaFeatures = eta ? readJson(eta.feature_snapshot_json) as {
       receivingStageForecast?: { remaining_seconds?: number; comparable_samples?: number };
+      timeOfDayUsed?: boolean; empiricalInterval?: boolean; earlySlaWarning?: boolean;
     } | null : null;
     const stage = etaFeatures?.receivingStageForecast;
     const stageRemaining = (stage?.remaining_seconds ?? 0) - (eta ? elapsed(eta.updated_at_utc, now) : 0);
@@ -136,7 +141,15 @@ export function getDemo2Intelligence(mode: DataMode, targetZoneId?: number) {
       ? Math.round(median(comparableDwell.map(row => row.dwell_in_prev_sec)) - currentDwell) : null;
 
     return {
-      ...cart, confident, freshLocationSignal: fresh, receivingStage, task: task ? { ...task, target: zoneName(task.target_zone_id) } : null,
+      ...cart, confident, freshLocationSignal: fresh, receivingStage,
+      liveEvidence: mode === 'LIVE' ? {
+        sequence: sequence?.get(cart.asset_id) ?? null,
+        utilization: liveUtilizationOutlook(tasks.filter(row => row.asset_id === cart.asset_id), now),
+        timeOfDayUsed: etaFeatures?.timeOfDayUsed === true,
+        empiricalInterval: etaFeatures?.empiricalInterval === true,
+        earlySlaWarning: dispatchSeconds !== null && etaFeatures?.earlySlaWarning === true,
+      } : null,
+      task: task ? { ...task, target: zoneName(task.target_zone_id) } : null,
       dispatchSeconds, dispatchConditional, delayRisk: dispatchSeconds === null ? null : eta?.delay_risk,
       etaBasis: dispatchSeconds === null ? null : eta?.is_baseline_estimate ? 'Baseline' : 'History-based',
       taskEta, taskSamples: comparable.length, available, utilization: confident ? utilizationRow : null,
@@ -164,22 +177,26 @@ export function getDemo2Intelligence(mode: DataMode, targetZoneId?: number) {
   const recommendations = target ? assets.filter(asset => asset.available)
     .map(asset => ({
       assetId: asset.asset_id, name: asset.name, currentZone: asset.zone_name,
+      assetType: asset.asset_type, predictedBusyPercent: asset.liveEvidence?.utilization.busyPercent ?? null,
+      expectedTurnaround: asset.liveEvidence?.utilization.expectedTurnaround ?? null,
       inTarget: asset.zone_id === target.id, idleSeconds: asset.utilization?.idle_duration_sec ?? 0,
       routeSeconds: asset.zone_id === target.id ? 0 : asset.zone_name
         ? computeRouteRecommendation({ dataMode: mode, fromZoneName: asset.zone_name, toZoneName: target.name }).recommended_estimated_sec : null,
     }))
-    .sort((a, b) => (a.routeSeconds ?? Infinity) - (b.routeSeconds ?? Infinity) || b.idleSeconds - a.idleSeconds) : [];
+    .sort((a, b) => (a.routeSeconds ?? Infinity) - (b.routeSeconds ?? Infinity) ||
+      (mode === 'LIVE' ? (a.predictedBusyPercent ?? 100) - (b.predictedBusyPercent ?? 100) : 0) || b.idleSeconds - a.idleSeconds) : [];
 
   const congestion = zones.map(zone => {
     const snapshot = queryCongestion.get(mode, zone.id) as { occupancy_count: number; avg_dwell_sec: number; arrival_rate_per_hr: number;
       departure_rate_per_hr: number; congestion_risk: string; forecast_5m_count: number; forecast_10m_count: number; ts_utc: string; contributing_assets_json: string } | undefined;
     const recent = snapshot && elapsed(snapshot.ts_utc, now) <= 300 ? snapshot : null;
     return {
-      ...zone, snapshot: recent, contributingAssets: recent ? stringList(recent.contributing_assets_json) : [],
+      ...zone, snapshot: recent, liveEvidence: mode === 'LIVE' ? liveCongestionEvidence(zone.id, now) : null, contributingAssets: recent ? stringList(recent.contributing_assets_json) : [],
       bottleneck: recent ? recent.occupancy_count >= 2 && recent.arrival_rate_per_hr > recent.departure_rate_per_hr
         && recent.forecast_10m_count > recent.occupancy_count : null,
     };
   });
 
-  return { mode, zones, assets, congestion, recommendations, markovNote: 'Next-zone estimates require five outgoing observations per zone.' };
+  const evaluation = mode === 'LIVE' ? evaluateLiveDispatchEta(now, getSetting<number>('ai.etaMinCompletedCycles', 20)) : null;
+  return { mode, zones, assets, congestion, recommendations, evaluation, sequenceEvaluation: mode === 'LIVE' ? evaluateLiveSequence() : null, markovNote: 'Next-zone estimates require five outgoing observations per zone.' };
 }

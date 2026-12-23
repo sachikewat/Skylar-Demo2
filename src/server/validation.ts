@@ -18,7 +18,7 @@ export const MIN_EVAL_SAMPLES = 5;
 export const MIN_CALIBRATION_SAMPLES = 10;
 export const MIN_MCNEMAR_DISCORDANT_PAIRS = 10;
 
-export type SplitStrategy = 'day' | 'site' | 'location';
+export type SplitStrategy = 'day' | 'site' | 'location' | 'session' | 'asset';
 
 export interface GroundTruthObservationInput {
   asset_id: string;
@@ -275,7 +275,7 @@ export function computeMcNemarComparison(
  * Deterministic grouped splitting by day, site, or location (zone) so observations from the
  * same temporal day or physical location never leak across train and evaluation splits.
  */
-export function splitGroundTruthByGroup<T extends { day_key: string; site_name: string; true_zone_name: string; observed_at_utc: string }>(
+export function splitGroundTruthByGroup<T extends { day_key: string; site_name: string; true_zone_name: string; observed_at_utc: string; session_id?: number; asset_id?: string }>(
   rows: T[],
   splitBy: SplitStrategy
 ): { train: T[]; eval: T[]; groupCount: number } {
@@ -288,6 +288,10 @@ export function splitGroundTruthByGroup<T extends { day_key: string; site_name: 
         ? r.site_name || 'Main Warehouse'
         : splitBy === 'location'
         ? r.true_zone_name || 'Other'
+        : splitBy === 'session'
+        ? String(r.session_id ?? 'Unknown session')
+        : splitBy === 'asset'
+        ? r.asset_id || 'Unknown asset'
         : r.day_key || r.observed_at_utc.slice(0, 10);
     const list = groups.get(key) || [];
     list.push(r);
@@ -300,6 +304,10 @@ export function splitGroundTruthByGroup<T extends { day_key: string; site_name: 
     const tb = Date.parse(b[1][0]?.observed_at_utc || '') || 0;
     return ta !== tb ? ta - tb : a[0].localeCompare(b[0]);
   });
+
+  if (orderedGroups.length === 1 && (splitBy === 'session' || splitBy === 'asset')) {
+    return { train: orderedGroups[0][1], eval: [], groupCount: 1 };
+  }
 
   if (orderedGroups.length === 1) {
     // Only 1 group exists: split strictly chronologically inside that group without random shuffling
@@ -551,6 +559,7 @@ export function runModelEvaluation(params: {
        FROM ground_truth_observations o
        JOIN ground_truth_sessions s ON s.id = o.session_id
        WHERE s.data_mode = ? AND s.dataset_source = ?
+         ${params.dataMode === 'LIVE' && (splitBy === 'session' || splitBy === 'asset') ? 'AND s.ended_at_utc IS NOT NULL' : ''}
        ORDER BY o.observed_at_utc ASC, o.id ASC`
     )
     .all(params.dataMode, source) as StoredGroundTruthObs[];
@@ -595,7 +604,7 @@ export function runModelEvaluation(params: {
   }
 
   const split = splitGroundTruthByGroup(rows, splitBy);
-  const evalRows = split.eval.length > 0 ? split.eval : rows;
+  const evalRows = split.eval.length > 0 || splitBy === 'session' || splitBy === 'asset' ? split.eval : rows;
   const trainRows = split.train;
 
   // Train isolated Laplace-smoothed Markov counts strictly on train split (no leakage from evalRows)

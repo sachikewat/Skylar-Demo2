@@ -82,7 +82,7 @@ export const InsightsHubPage: React.FC = () => {
     { id: 'anomalies', label: 'Workflow Anomalies', icon: ShieldAlert },
     { id: 'eta', label: 'ETA & Delays', icon: Clock },
     { id: 'congestion', label: 'Zone Congestion', icon: Activity },
-    { id: 'demo2-intelligence', label: 'Demo 2 Intelligence', icon: GitBranch },
+    { id: 'demo2-intelligence', label: 'Asset Intelligence', icon: GitBranch },
     { id: 'forecast-performance', label: 'Forecast Performance', icon: BarChart3 },
   ];
 

@@ -7,7 +7,9 @@ import type { getDemo2Intelligence } from '../server/demo2Intelligence.ts';
 import type { computeRouteRecommendation } from '../server/p1Engine.ts';
 
 type Intelligence = ReturnType<typeof getDemo2Intelligence>;
-type Route = ReturnType<typeof computeRouteRecommendation>;
+type Route = ReturnType<typeof computeRouteRecommendation> & {
+  measuredComparison?: { pairedTrials: number; recordedTrials: number; medianSavingsSeconds: number | null; fasterTrials: number };
+};
 const input = 'rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900';
 const button = 'rounded-lg bg-[#0D597C] px-3 py-2 text-sm font-semibold text-white disabled:opacity-50';
 const panel = 'rounded-xl border border-slate-200 bg-white p-4 text-slate-900';
@@ -32,6 +34,11 @@ function Workspace({ mode, canAssign, canConfigure, notify }: {
   const [distance, setDistance] = useState('');
   const [seconds, setSeconds] = useState('');
   const [measured, setMeasured] = useState('');
+  const [physicalCount, setPhysicalCount] = useState('');
+  const [baselineMeasured, setBaselineMeasured] = useState('');
+  const [recommendedMeasured, setRecommendedMeasured] = useState('');
+  const [assetType, setAssetType] = useState('');
+  const [maxWait, setMaxWait] = useState('');
   const [refresh, setRefresh] = useState(0);
   const { data, error, loading, reload } = useModeData(mode, refresh, current =>
     apiFetch<Intelligence>('/api/demo2/intelligence?targetZone=' + encodeURIComponent(target), { modeOverride: current }), [target]);
@@ -40,6 +47,13 @@ function Workspace({ mode, canAssign, canConfigure, notify }: {
   const alert = cart?.anomalies[0];
   const live = mode === 'LIVE';
   const routeOptions = !!origin && !!target && origin !== target;
+  const evidence = cart?.liveEvidence;
+  const dispatchCandidates = live ? data?.recommendations.filter(candidate => (!assetType || candidate.assetType === assetType)
+    && (!maxWait || (candidate.routeSeconds !== null && candidate.routeSeconds <= Number(maxWait) * 60))) ?? []
+    : data?.recommendations ?? [];
+  const recommended = dispatchCandidates[0];
+  const canPairRoute = route?.recommended_reachable && route.baseline_feasible &&
+    route.recommended_route.join(' → ') !== route.baseline_route.join(' → ');
   const run = async (operation: () => Promise<void>) => {
     setBusy(true);
     try { await operation(); }
@@ -62,7 +76,7 @@ function Workspace({ mode, canAssign, canConfigure, notify }: {
 
   return <div className="space-y-4">
     <header className="flex flex-wrap items-center justify-between gap-3">
-      <div><h1 className="text-xl font-bold">Demo 2 Intelligence</h1>
+      <div><h1 className="text-xl font-bold">Asset Intelligence</h1>
         <p className="text-sm text-slate-600">{mode === 'LIVE' ? 'Live gateway observations and confirmed warehouse records' : 'Simulated warehouse dataset'}</p>
       </div>
       <button className={button} onClick={() => void reload()} disabled={loading}>Refresh</button>
@@ -82,7 +96,7 @@ function Workspace({ mode, canAssign, canConfigure, notify }: {
           {cart && <dl className="mt-3 grid gap-2 text-sm sm:grid-cols-2">
             {live && <Metric name="Estimated warehouse zone" value={cart.zone_name
               ? cart.zone_name + ' · ' + Math.round(cart.zone_confidence * 100) + '% confidence' +
-                (cart.confident ? '' : cart.freshLocationSignal ? ' · Verify location' : ' · Last known zone')
+              (cart.confident ? '' : cart.freshLocationSignal ? ' · Verify location' : ' · Last known zone')
               : 'Zone unconfirmed'} />}
             {live && cart.location_uncertainty && !cart.confident && <Metric name="Location evidence" value={cart.location_uncertainty} />}
             {live && <Metric name="Last BLE observation" value={cart.last_seen_utc ? formatLocalTime(cart.last_seen_utc) : 'Awaiting signal'} />}
@@ -111,6 +125,40 @@ function Workspace({ mode, canAssign, canConfigure, notify }: {
             {alert.observedRoute.length > 0 && <p className="mt-1"><b>Observed route</b> {alert.observedRoute.join(' → ')}</p>}
             {alert.abstention_reason && <p className="mt-1 text-slate-600">{alert.abstention_reason}</p>}
           </details>}
+          {live && <details className="mt-3 border-t border-slate-200 pt-2 text-sm">
+            <summary className="cursor-pointer font-semibold">A · Track scoring and rules comparison</summary>
+            {evidence?.sequence ? <>
+              <p className="my-2">{evidence.sequence.assetType} · {evidence.sequence.context} · {evidence.sequence.trackScore === null
+                ? 'Track score awaits more matching history' : 'Track score ' + evidence.sequence.trackScore + '/100'} · {evidence.sequence.rulesFlags} rule flags</p>
+              <ul className="space-y-1">{evidence.sequence.steps.map(step => <li key={step.at + step.from + step.to}>
+                {step.from} → {step.to} · {step.probability === null ? step.samples + '/5 prior departures' : Math.round(step.probability * 100) + '% likelihood · score ' + step.score}
+                {' · '}{step.repeatedReturn ? 'Repeated return' : step.rulesFlag ? 'Workflow rule flagged' : 'No workflow rule flagged'}
+              </li>)}</ul>
+              {evidence.sequence.trackScore !== null && <p className="mt-2">{evidence.sequence.disagreement} differences between the learned scorer and rules.</p>}
+            </> : <p className="mt-2">Waiting for a qualifying Live route track.</p>}
+            {data.sequenceEvaluation && <p className="mt-2">{data.sequenceEvaluation.compared
+              ? data.sequenceEvaluation.compared + ' independently labeled transitions · rules caught ' + data.sequenceEvaluation.rules.caught +
+              ' with ' + data.sequenceEvaluation.rules.falseAlerts + ' false alerts · combined model caught ' + data.sequenceEvaluation.model.caught +
+              ' with ' + data.sequenceEvaluation.model.falseAlerts + ' false alerts.'
+              : data.sequenceEvaluation.labels + ' labels in completed Live sessions · no eligible held-out comparison yet.'}</p>}
+          </details>}
+          {live && <details className="mt-3 border-t border-slate-200 pt-2 text-sm">
+            <summary className="cursor-pointer font-semibold">B · Dispatch forecast validation</summary>
+            <p className="mt-2">{evidence?.timeOfDayUsed ? 'Using history from the same UTC shift.' : 'Using pooled history or configured dwell until same-shift history is sufficient.'}
+              {' '}{evidence?.empiricalInterval ? 'Interval estimated from historical trips.' : 'Baseline uncertainty interval.'}</p>
+            {evidence?.earlySlaWarning && <p className="mt-1 font-semibold text-amber-800">Predicted SLA overrun before the zone dwell threshold.</p>}
+            {data.evaluation && <p className="mt-2">{data.evaluation.trainRuns} training runs · {data.evaluation.heldOutRuns} later held-out runs · {data.evaluation.compared
+              ? 'Model error ' + formatDuration(data.evaluation.modelMaeSeconds) + ' vs dwell baseline ' + formatDuration(data.evaluation.baselineMaeSeconds)
+              : 'No comparable holdout result yet. Requires ' + data.evaluation.minimumTrainingPerWorkflow + ' earlier runs per workflow and a later test day.'}</p>}
+          </details>}
+          {live && evidence && <div className="mt-3 rounded-lg bg-slate-50 p-2 text-sm">
+            <h3 className="font-semibold">D · Next-hour utilization and turnaround</h3>
+            <p>{evidence.utilization.busyPercent === null ? 'Waiting for 3 comparable workdays of task history.' :
+              evidence.utilization.outlook + ' · ' + evidence.utilization.busyPercent + '% busy' +
+              (evidence.utilization.interval ? ' (' + evidence.utilization.interval.join('–') + '% historical range)' : '')}
+              {' · '}{evidence.utilization.expectedTurnaround === null ? 'Turnaround needs 3 completed tasks' :
+                'Typical turnaround ' + formatDuration(evidence.utilization.expectedTurnaround)}</p>
+          </div>}
           {!live && alert?.abstention_reason && <p className="mt-3 text-xs text-slate-600">{alert.abstention_reason}</p>}
         </section>
         <section className={panel} aria-labelledby="cart-assignment">
@@ -125,11 +173,45 @@ function Workspace({ mode, canAssign, canConfigure, notify }: {
           {route && <p role="status" className="mt-2 text-sm">{route.recommended_reachable
             ? route.recommended_route.join(' → ') + ' · ' + formatDuration(route.recommended_estimated_sec) + (route.is_illustrative ? ' · Baseline / limited traversal history' : '')
             : 'No configured route connects these zones.'}</p>}
+          {live && route && <div className="mt-2 text-sm">
+            <p><b>E · Route timing evidence</b></p>
+            <p>Dijkstra selects the path from segment estimates. Segments with 3 timings use measured history; others use configured times.</p>
+            {route.recommended_reachable && <ul className="mt-1 space-y-1">
+              {route.edges.filter(edge => route.recommended_route.some((zone, i) => zone === edge.from_name && route.recommended_route[i + 1] === edge.to_name))
+                .map(edge => <li key={edge.id}>{edge.from_name} → {edge.to_name} · {formatDuration(edge.estimated_travel_sec)} · {edge.sample_count} timed traversals</li>)}
+            </ul>}
+            <p className="mt-1">{route.measuredComparison?.medianSavingsSeconds != null
+              ? 'Median measured savings: ' + route.measuredComparison.medianSavingsSeconds + ' seconds across ' + route.measuredComparison.pairedTrials + ' paired trials.'
+              : 'Realized savings require 3 paired timing trials of the same two routes.'}</p>
+            {canAssign && canPairRoute && <form className="mt-2 flex flex-wrap items-end gap-2" onSubmit={event => {
+              event.preventDefault();
+              void write('route-trial', {
+                assetId: selected, from: route.from_zone, to: route.to_zone, baselinePath: route.baseline_route,
+                recommendedPath: route.recommended_route, baselineSeconds: Number(baselineMeasured), recommendedSeconds: Number(recommendedMeasured)
+              },
+                'Measured pair recorded. Run Find route again to see the updated comparison.');
+            }}>
+              <label className="grid gap-1">Baseline measured (s)<input className={input} type="number" min="1" required value={baselineMeasured} onChange={e => setBaselineMeasured(e.target.value)} /></label>
+              <label className="grid gap-1">Recommended measured (s)<input className={input} type="number" min="1" required value={recommendedMeasured} onChange={e => setRecommendedMeasured(e.target.value)} /></label>
+              <button className={button} disabled={busy || !selected}>Record paired trial</button>
+            </form>}
+          </div>}
           {target && <div className="mt-3 text-sm"><b>Recommended assignment</b>
-            <p>{data.recommendations[0] ? data.recommendations[0].name + ' · ' + (data.recommendations[0].currentZone ?? 'Unknown zone') +
-              (data.recommendations[0].routeSeconds === null ? ' · Travel time unavailable' : ' · ' + formatDuration(data.recommendations[0].routeSeconds) + ' to destination')
-              : 'No available carts with recent location evidence.'}</p>
-            {data.recommendations[0] && <button className="mt-1 text-[#0D597C] underline" onClick={() => setCart(data.recommendations[0].assetId)}>Select recommended cart</button>}
+            {live && <div className="my-2 flex flex-wrap gap-2">
+              <label className="grid gap-1">Required asset type<select className={input} value={assetType} onChange={e => setAssetType(e.target.value)}>
+                <option value="">Any type</option>{[...new Set(data.assets.map(asset => asset.asset_type))].sort().map(type => <option key={type}>{type}</option>)}
+              </select></label>
+              <label className="grid gap-1">Maximum travel (min)<input className={input} type="number" min="1" value={maxWait} onChange={e => setMaxWait(e.target.value)} /></label>
+            </div>}
+            <p>{recommended ? recommended.name + ' · ' + (recommended.currentZone ?? 'Unknown zone') +
+              (recommended.routeSeconds === null ? ' · Travel time unavailable' : ' · ' + formatDuration(recommended.routeSeconds) + ' to destination')
+              : live && (assetType || maxWait) ? 'No dispatch-ready cart meets the requested constraints.' : 'No available carts with recent location evidence.'}</p>
+            {live && dispatchCandidates.length > 0 && <ol className="mt-2 list-decimal space-y-1 pl-5">
+              {dispatchCandidates.map(candidate => <li key={candidate.assetId}>{candidate.name} · dispatch-ready · {formatDuration(candidate.idleSeconds)} idle
+                {' · '}{candidate.routeSeconds === null ? 'Route timing unavailable' : formatDuration(candidate.routeSeconds) + ' route estimate'}
+                {' · '}{candidate.predictedBusyPercent === null ? 'Utilization history limited' : candidate.predictedBusyPercent + '% forecast busy'}</li>)}
+            </ol>}
+            {recommended && <button className="mt-1 text-[#0D597C] underline" onClick={() => setCart(recommended.assetId)}>Select recommended cart</button>}
           </div>}
           {canAssign && <div className="mt-3 grid gap-2 text-sm">
             {cart?.task ? <button className={button} disabled={busy} onClick={() => void write('tasks/' + cart.task!.id + '/complete', {}, 'Task completion recorded.')}>Confirm selected cart’s task completed</button> :
@@ -172,6 +254,25 @@ function Workspace({ mode, canAssign, canConfigure, notify }: {
             <td className="p-2">{row.bottleneck === null ? 'Insufficient evidence' : row.bottleneck ? 'Queue projected to build' : 'No buildup detected'}</td>
             {live && <td className="p-2">{row.snapshot ? row.contributingAssets.join(', ') || 'None' : '—'}</td>}
           </tr>)}</tbody></table></div>
+        {live && <details className="mt-3 border-t border-slate-200 pt-2 text-sm">
+          <summary className="cursor-pointer font-semibold">C · Dwell, contributing movements and physical counts</summary>
+          {data.congestion.map(zone => zone.liveEvidence && <div key={zone.id} className="mt-2">
+            <b>{zone.name}</b>
+            <p>{zone.liveEvidence.dwellSamples
+              ? zone.liveEvidence.dwellSamples + ' measured dwells · median ' + formatDuration(zone.liveEvidence.medianDwell) + ' · P90 ' + formatDuration(zone.liveEvidence.p90Dwell)
+              : 'No qualifying historical dwell samples.'}</p>
+            <p>{zone.liveEvidence.movements.length ? zone.liveEvidence.movements.map(move => move.asset_id + ' ' + move.from_name + ' → ' + move.to_name).join('; ')
+              : 'No qualifying movements in the last 10 minutes.'}</p>
+            <p>{zone.liveEvidence.lastCountCheck ? zone.liveEvidence.countChecks + ' independent checks · last physical count ' +
+              zone.liveEvidence.lastCountCheck.observed_count + ' vs sensor ' + zone.liveEvidence.lastCountCheck.sensor_count : 'No independent floor count recorded.'}</p>
+          </div>)}
+          {canAssign && <form className="mt-3 flex flex-wrap items-end gap-2" onSubmit={e => {
+            e.preventDefault(); void write('zone-count', { zoneId: Number(target), actualCount: Number(physicalCount) }, 'Independent floor count recorded.');
+          }}>
+            <label className="grid gap-1">Observed count in selected destination<input className={input} type="number" min="0" required value={physicalCount} onChange={e => setPhysicalCount(e.target.value)} /></label>
+            <button className={button} disabled={busy || !target}>Compare physical count</button>
+          </form>}
+        </details>}
       </section>
     </>}
   </div>;

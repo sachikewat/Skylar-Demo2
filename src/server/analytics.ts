@@ -1,6 +1,6 @@
 import crypto from 'crypto';
-import { db, getGatewayZonesMap, isGatewayIgnored } from './db.ts';
-import { countCompletedCycles, learnRemainingTime, learnStageDwell, learnZoneFlow } from './forecastHistory.ts';
+import { bumpDbMutationEpoch, db, getGatewayZonesMap, isGatewayIgnored } from './db.ts';
+import { countCompletedCycles, learnRemainingTime, learnStageDwell, learnZoneFlow, liveZoneDwellP90 } from './forecastHistory.ts';
 import { forecastReceivingToStorage } from './receivingStageForecast.ts';
 import { realtimeHub } from './realtime.ts';
 import {
@@ -496,6 +496,7 @@ export function processObservationSync(input: BleObservationInput, dataMode: Dat
   if (isDuplicate) {
     return { status: 'deduplicated', beacon_id: input.beacon_id };
   }
+  bumpDbMutationEpoch();
 
   // Determine whether this observation represents fresh live gateway communication
   const globalOfflineSec = getSetting<number>('data.gatewayOfflineSec', GATEWAY_OFFLINE_DEFAULT_SEC);
@@ -1457,8 +1458,10 @@ function computeAndStoreEtaForAsset(params: EtaComputationParams): {
       ? 'At Risk'
       : 'On Track';
 
-  const intervalLow = Math.max(0, Math.round(remainingSec * Math.max(0.1, 1 - uncertaintyFactor)));
-  const intervalHigh = Math.round(remainingSec * (1 + uncertaintyFactor * 1.25) + (uncertaintyReason ? 60 : 0));
+  const intervalLow = history.interval ? Math.round(history.interval[0] * queueMultiplier)
+    : Math.max(0, Math.round(remainingSec * Math.max(0.1, 1 - uncertaintyFactor)));
+  const intervalHigh = history.interval ? Math.round(history.interval[1] * queueMultiplier + (uncertaintyReason ? 60 : 0))
+    : Math.round(remainingSec * (1 + uncertaintyFactor * 1.25) + (uncertaintyReason ? 60 : 0));
   const estArrival = new Date(parsedTsMs + remainingSec * 1000).toISOString();
 
   db.prepare(
@@ -1494,6 +1497,11 @@ function computeAndStoreEtaForAsset(params: EtaComputationParams): {
       trainingSampleCount: history.sampleCount,
       stageSampleCount,
       receivingStageForecast,
+      ...(dataMode === 'LIVE' ? {
+        timeOfDayUsed: history.timeOfDayUsed,
+        empiricalInterval: history.interval !== null,
+        earlySlaWarning: nowZone.name !== 'Dispatch' && dwellSec < nowZone.max_dwell_sec && predictedTotal > slaSec,
+      } : {}),
     }),
     receivedAtUtc,
     dataMode
@@ -1651,10 +1659,12 @@ export function updateCongestionSnapshot(dataMode: DataMode) {
     const forecast5m = Math.max(0, Math.round(occupancy + netRatePerMin * 5));
     const forecast10m = Math.max(0, Math.round(occupancy + netRatePerMin * 10));
 
+    const dwellP90 = dataMode === 'LIVE' && occupancy >= moderateOcc ? liveZoneDwellP90(z.id, nowMs) : null;
+    const dwellPressure = dwellP90 !== null && avgDwell > dwellP90 && recentNetRate > 0;
     const risk: 'Low' | 'Moderate' | 'High' | 'Critical' =
       occupancy >= criticalOcc || forecast10m >= criticalForecast10m
         ? 'Critical'
-        : occupancy >= highOcc || (avgDwell > z.expected_dwell_sec * 1.3 && occupancy >= moderateOcc)
+        : occupancy >= highOcc || dwellPressure || (avgDwell > z.expected_dwell_sec * 1.3 && occupancy >= moderateOcc)
         ? 'High'
         : occupancy >= moderateOcc
         ? 'Moderate'

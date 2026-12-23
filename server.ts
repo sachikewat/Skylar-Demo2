@@ -4,6 +4,7 @@ import express from 'express';
 import http from 'http';
 import path from 'path';
 import fs from 'fs';
+import zlib from 'node:zlib';
 import { setTimeout as delay } from 'node:timers/promises';
 import { validateProductionSecrets } from './src/server/crypto.ts';
 import { db, initDatabase } from './src/server/db.ts';
@@ -53,6 +54,26 @@ async function bootstrap() {
   app.use(express.json({ limit: '2mb' }));
   app.use(express.urlencoded({ extended: true, limit: '2mb' }));
   app.use(express.text({ type: ['text/plain', 'application/ndjson', '*+json'], limit: '2mb' }));
+
+  // Compress large JSON API payloads when client supports gzip
+  app.use('/api', (req, res, next) => {
+    const acceptEnc = String(req.headers['accept-encoding'] || '');
+    if (!/\bgzip\b/i.test(acceptEnc)) return next();
+    const origJson = res.json.bind(res);
+    res.json = ((body: unknown) => {
+      if (res.headersSent) return res;
+      const replacer = app.get('json replacer');
+      const payload = JSON.stringify(body, replacer);
+      if (Buffer.byteLength(payload, 'utf8') < 2048) {
+        return origJson(body);
+      }
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Encoding', 'gzip');
+      res.vary('Accept-Encoding');
+      return res.send(zlib.gzipSync(payload, { level: 4 }));
+    }) as typeof res.json;
+    next();
+  });
 
   // Healthcheck
   app.get('/api/health', (_req, res) => {

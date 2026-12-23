@@ -65,7 +65,7 @@ const SEARCH_PAGES: SearchPageEntry[] = [
   { id: 'anomalies', label: 'Anomalies', section: 'Anomalies & AI', keywords: 'alerts outliers route deviations detection methodology markov anomaly score' },
   { id: 'eta', label: 'Dispatch ETA', section: 'Anomalies & AI', keywords: 'sla predictions delivery time' },
   { id: 'congestion', label: 'Congestion', section: 'Anomalies & AI', keywords: 'bottlenecks traffic dwell zones' },
-  { id: 'demo2-intelligence', label: 'Demo 2 Intelligence', section: 'Anomalies & AI', keywords: 'cart motion speed route assignment ETA bottleneck' },
+  { id: 'demo2-intelligence', label: 'Asset Intelligence', section: 'Anomalies & AI', keywords: 'cart motion speed route assignment ETA bottleneck' },
   { id: 'forecast-performance', label: 'Forecast Performance', section: 'Anomalies & AI', keywords: 'validation calibration accuracy drift reliability model card' },
   { id: 'gateways', label: 'Gateways', section: 'Floor & Setup', keywords: 'antennas receivers ble hardware detection thresholds heartbeat timeout signal rssi' },
   { id: 'gateway-api', label: 'Gateway API', section: 'Floor & Setup', keywords: 'endpoints webhook ingest packets' },

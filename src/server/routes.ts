@@ -1,8 +1,11 @@
+import { liveRouteTrials } from './liveDecisionEvidence.ts';
+import { liveAssetDecisionContract, liveValidationQuality } from './liveValidationQuality.ts';
 import { getDemo2Intelligence } from './demo2Intelligence.ts';
 import { computeRouteRecommendation } from './p1Engine.ts';
 import { countCompletedCycles, learnZoneFlow } from './forecastHistory.ts';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import {
+  bumpDbMutationEpoch,
   db,
   getGatewayZonesMap,
   syncGatewayZones,
@@ -524,7 +527,10 @@ export function createApiRouter() {
     if (!from || !to || from === to) return res.status(400).json({ error: 'Select two different zones.' });
     const zones = db.prepare("SELECT name FROM zones WHERE data_mode = ? AND status = 'Active' AND name IN (?, ?)").all(dataMode, from, to);
     if (zones.length !== 2) return res.status(400).json({ error: 'Select two active zones in this mode.' });
-    res.json(computeRouteRecommendation({ fromZoneName: from, toZoneName: to, dataMode }));
+    const result = computeRouteRecommendation({ fromZoneName: from, toZoneName: to, dataMode });
+    res.json({ ...result, ...(dataMode === 'LIVE' ? {
+      measuredComparison: liveRouteTrials(from, to, result.baseline_route, result.recommended_route),
+    } : {}) });
   });
 
   router.put('/demo2/route-edge', requirePermission('write:zones'), (req: AuthedRequest, res) => {
@@ -559,6 +565,53 @@ export function createApiRouter() {
       VALUES (?, ?, ?, ?, ?, ?)`).run(assetId, from, to, mode, seconds, new Date().toISOString());
     logAudit({ user: req.user, action: 'RECORD_DEMO2_TRAVERSAL', resourceType: 'asset', resourceId: assetId, details: { from, to, seconds }, dataMode: mode });
     res.status(201).json({ saved: true });
+  });
+
+  router.post('/demo2/zone-count', requirePermission('write:assets'), (req: AuthedRequest, res) => {
+    if (getDataMode(req) !== 'LIVE') return res.status(400).json({ error: 'Record physical counts in Live Mode.' });
+    const { zoneId, actualCount } = req.body ?? {};
+    if (!Number.isSafeInteger(zoneId) || !Number.isSafeInteger(actualCount) || actualCount < 0 || actualCount > 100000) {
+      return res.status(400).json({ error: 'Select a zone and enter the physical cart count.' });
+    }
+    const now = Date.now();
+    const snapshot = db.prepare(`SELECT c.occupancy_count,c.ts_utc FROM congestion_predictions c
+      JOIN zones z ON z.id=c.zone_id AND z.data_mode=c.data_mode
+      WHERE c.zone_id=? AND c.data_mode='LIVE' AND c.ts_utc BETWEEN ? AND ?
+      ORDER BY c.ts_utc DESC,c.id DESC LIMIT 1`)
+      .get(zoneId,new Date(now - 60_000).toISOString(),new Date(now).toISOString()) as { occupancy_count: number; ts_utc: string } | undefined;
+    if (!snapshot) {
+      return res.status(409).json({ error: 'A real zone snapshot from the last minute is required to compare counts.' });
+    }
+    db.prepare(`INSERT INTO live_zone_count_checks
+      (zone_id,observed_at_utc,observed_count,sensor_count,sensor_snapshot_at_utc,operator) VALUES (?,?,?,?,?,?)`)
+      .run(zoneId,new Date(now).toISOString(),actualCount,snapshot.occupancy_count,snapshot.ts_utc,req.user?.username ?? '');
+    return res.status(201).json({ observedCount: actualCount, sensorCount: snapshot.occupancy_count });
+  });
+
+  router.post('/demo2/route-trial', requirePermission('write:assets'), (req: AuthedRequest, res) => {
+    if (getDataMode(req) !== 'LIVE') return res.status(400).json({ error: 'Record physical route trials in Live Mode.' });
+    const { assetId, from, to, baselinePath, recommendedPath, baselineSeconds, recommendedSeconds } = req.body ?? {};
+    const validPath = (path: unknown) => Array.isArray(path) && path.length >= 2 && path.length <= 32 &&
+      path.every(zone => typeof zone === 'string' && zone.length <= 160) && path[0] === from && path.at(-1) === to;
+    if (typeof assetId !== 'string' || typeof from !== 'string' || typeof to !== 'string' || from === to ||
+        !validPath(baselinePath) || !validPath(recommendedPath) || JSON.stringify(baselinePath) === JSON.stringify(recommendedPath) ||
+        ![baselineSeconds,recommendedSeconds].every(value => Number.isSafeInteger(value) && value > 0 && value <= 86400)) {
+      return res.status(400).json({ error: 'Record two different routes with the same endpoints and their measured travel times.' });
+    }
+    if (!db.prepare("SELECT 1 FROM assets WHERE asset_id=? AND data_mode='LIVE'").get(assetId)) {
+      return res.status(404).json({ error: 'Live cart not found.' });
+    }
+    const graph = computeRouteRecommendation({ fromZoneName: from, toZoneName: to, dataMode: 'LIVE' });
+    const configured = (path: string[]) => path.slice(1).every((zone, index) =>
+      graph.edges.some(edge => edge.from_name === path[index] && edge.to_name === zone && edge.feasible));
+    if (!configured(baselinePath) || !configured(recommendedPath)) {
+      return res.status(400).json({ error: 'Every measured segment must be configured and active in Live Mode.' });
+    }
+    db.prepare(`INSERT INTO live_route_trials
+      (asset_id,origin_name,destination_name,baseline_path_json,recommended_path_json,baseline_seconds,recommended_seconds,observed_at_utc,operator)
+      VALUES (?,?,?,?,?,?,?,?,?)`).run(assetId,from,to,JSON.stringify(baselinePath),JSON.stringify(recommendedPath),
+        baselineSeconds,recommendedSeconds,new Date().toISOString(),req.user?.username ?? '');
+    return res.status(201).json({ saved: true });
   });
 
   router.post('/demo2/tasks', requirePermission('write:assets'), (req: AuthedRequest, res) => {
@@ -1230,6 +1283,44 @@ export function createApiRouter() {
     res.status(201).json(created);
   });
 
+  router.post('/validation/sessions/:id/close', requirePermission('write:settings'), (req: AuthedRequest, res: Response) => {
+    if (getDataMode(req) !== 'LIVE') return res.status(400).json({ error: 'Session closeout is available in Live Mode.' });
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id < 1) return res.status(400).json({ error: 'Invalid verification session.' });
+    const session = db.prepare(`SELECT s.ended_at_utc, MIN(o.observed_at_utc) AS first_ts, MAX(o.observed_at_utc) AS last_ts
+      FROM ground_truth_sessions s LEFT JOIN ground_truth_observations o ON o.session_id=s.id
+      WHERE s.id=? AND s.data_mode='LIVE' AND s.dataset_source='REAL' GROUP BY s.id`)
+      .get(id) as { ended_at_utc: string | null; first_ts: string | null; last_ts: string | null } | undefined;
+    if (!session) return res.status(404).json({ error: 'Live verification session not found.' });
+    if (session.ended_at_utc) return res.json({ id, ended_at_utc: session.ended_at_utc });
+    if (!session.first_ts || !session.last_ts || Date.parse(session.last_ts) > Date.now()) {
+      return res.status(409).json({ error: 'Closeout needs recorded observations with no future timestamps.' });
+    }
+    db.transaction(() => {
+      const update = db.prepare("UPDATE ground_truth_sessions SET started_at_utc=?,ended_at_utc=? WHERE id=? AND data_mode='LIVE' AND ended_at_utc IS NULL")
+        .run(session.first_ts, session.last_ts, id);
+      if (update.changes) logAudit({ user: req.user, action: 'CLOSE_VALIDATION_SESSION', resourceType: 'validation',
+        resourceId: String(id), ip: req.ip, dataMode: 'LIVE' });
+    })();
+    res.json({ id, ended_at_utc: session.last_ts });
+  });
+
+  router.get('/validation/live-quality', (req, res) => {
+    if (getDataMode(req) !== 'LIVE') return res.status(400).json({ error: 'Live quality reporting requires Live Mode.' });
+    res.json(liveValidationQuality());
+  });
+
+  router.get('/v1/live/assets/:assetId/decisions', (req, res) => {
+    if (getDataMode(req) !== 'LIVE') return res.status(400).json({ error: 'This contract serves Live data only.' });
+    const destination = typeof req.query.destination === 'string' ? req.query.destination : undefined;
+    if (destination && !db.prepare("SELECT 1 FROM zones WHERE data_mode='LIVE' AND status='Active' AND name=?").get(destination)) {
+      return res.status(400).json({ error: 'Destination must be an active Live zone.' });
+    }
+    const result = liveAssetDecisionContract(req.params.assetId, destination);
+    if (!result) return res.status(404).json({ error: 'Live asset not found.' });
+    res.json(result);
+  });
+
   router.post('/validation/evaluate', requirePermission('write:settings'), (req: AuthedRequest, res: Response) => {
     const mode = getDataMode(req);
     const body = req.body || {};
@@ -1238,9 +1329,9 @@ export function createApiRouter() {
       return res.status(400).json({ error: `Dataset source must be ${expectedSource} in ${mode} mode.` });
     }
     const rawSplit = typeof body.split_by === 'string' ? body.split_by.trim().toLowerCase() : 'day';
-    const validSplits: SplitStrategy[] = ['day', 'site', 'location'];
+    const validSplits: SplitStrategy[] = mode === 'LIVE' ? ['day', 'site', 'location', 'session', 'asset'] : ['day', 'site', 'location'];
     if (!validSplits.includes(rawSplit as SplitStrategy)) {
-      return res.status(400).json({ error: 'split_by must be one of: day, site, location.' });
+      return res.status(400).json({ error: 'split_by must be one of: ' + validSplits.join(', ') + '.' });
     }
     const result = runModelEvaluation({
       dataMode: mode,
@@ -1887,6 +1978,10 @@ export function createApiRouter() {
       gatewayId,
       mode
     );
+
+    if (mode === 'LIVE' && b.protocol && b.protocol !== existing.protocol) {
+      liveManager.stopPreviousTransport(gatewayId);
+    }
 
     if (hasZoneUpdate) {
       const syncedIds = syncGatewayZones(gatewayId, targetZoneIds, mode);
@@ -3052,6 +3147,7 @@ export function createApiRouter() {
         }
       }
       if (confirm) {
+        bumpDbMutationEpoch();
         logAudit({ user: req.user, action: 'DELETE_OLD_DATA', resourceType: 'retention',
           details: { days, cutoff, counts: results }, ip: req.ip, dataMode: mode });
       }

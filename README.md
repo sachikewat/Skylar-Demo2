@@ -168,3 +168,11 @@ Use a SQLite backup created with SQLite's backup feature or copied after a clean
 The importer preserves primary keys and password hashes, verifies row counts, and refuses
 to overwrite a database that already contains app records. Keep the backup until an
 existing account signs in and the Live movement and ETA counts match after a restart.
+
+## Live validation and decision API
+
+Use **Anomalies & AI → Forecast Performance** to review Live quality and close independently labelled sessions after importing the observations. Closeout uses the first and last observation timestamps. Select **By entire session** or **By physical asset** for strict group holdouts. A single group produces no test set. The quality panel shows matches from the preceding 30 seconds, and audits alerts up to 60 seconds after each label within the observed session. Packet gaps are estimates from up to 5,000 recent eligible packets, and do not measure RF packet loss.
+
+Authenticated operators can query `GET /api/v1/live/assets/:assetId/decisions` with an optional `destination` query parameter naming an active Live zone. The v1 JSON response includes `asset_id`, `zone_probs`, `zone_confidence`, `route_likelihood`, `eta_seconds`, `eta_interval`, `delay_risk`, `eta_conditional`, `congestion_risk`, `utilization_score`, `suggested_route`, and per-function `model_version`. Missing inputs produce null estimates or an empty zone distribution. The ETA interval describes the estimate when calculated. A conditional ETA depends on the cart still being in its last accepted zone. Route recommendations require a confident origin and configured feasible segments.
+
+For field validation, record hardware locations, tag-to-cart assignments, network and power connections, reference sensing and consent where needed, and dated observation logs. Export real telemetry and document the build, hardware setup, independent labels, tested scenarios, and measured results. Use **Demo 2 Intelligence** for independent floor counts, confirmed tasks, measured route segments, and paired trials.

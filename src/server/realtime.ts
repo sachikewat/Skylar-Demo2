@@ -78,7 +78,9 @@ class RealtimeHub {
         return rejectUpgrade(400, 'Bad Request');
       }
 
-      if (parsedUrl.pathname === '/ws/ingest') {
+      const pathname = parsedUrl.pathname.replace(/^\/plesk-site-preview\/[^/]+(?:\/https?\/[^/]+)?(?=\/)/i, '') || '/';
+
+      if (pathname === '/ws/ingest') {
         if (this.onIngestAuthCheck) {
           try {
             const auth = await this.onIngestAuthCheck(request);
@@ -99,7 +101,7 @@ class RealtimeHub {
         return;
       }
 
-      if (parsedUrl.pathname === '/ws') {
+      if (pathname === '/ws') {
         const authHeader = typeof request.headers.authorization === 'string' ? request.headers.authorization : '';
         const headerToken = /^Bearer\s+/i.test(authHeader)
           ? authHeader.replace(/^Bearer\s+/i, '').trim()

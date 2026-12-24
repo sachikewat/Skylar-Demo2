@@ -4,6 +4,21 @@ let authToken: string | null = localStorage.getItem('ble_auth_token');
 let currentMode: DataMode = localStorage.getItem('ble_data_mode') === 'DEMO' ? 'DEMO' : 'LIVE';
 const inFlightReads = new Map<string, Promise<unknown>>();
 
+export function getAppBasePath(): string {
+  if (typeof window === 'undefined') return '';
+  const m = /^(\/plesk-site-preview\/[^/]+(?:\/https?\/[^/]+)?)(?:\/|$)/i.exec(window.location.pathname);
+  return m ? m[1] : '';
+}
+
+export function resolveAppUrl(path: string): string {
+  if (!path || /^https?:\/\//i.test(path) || path.startsWith('data:') || path.startsWith('blob:')) {
+    return path;
+  }
+  const base = getAppBasePath();
+  const normalized = path.startsWith('/') ? path : `/${path}`;
+  return `${base}${normalized}`;
+}
+
 export function setApiToken(token: string | null) {
   if (token !== authToken) inFlightReads.clear();
   authToken = token;
@@ -82,8 +97,13 @@ async function requestApi<T>(url: string, options: ApiOptions, requestToken: str
   let lastErr: unknown = null;
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
     try {
-      const res = await fetch(fullUrl, {
+      const timeoutSignal =
+        !rest.signal && typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+          ? AbortSignal.timeout(15000)
+          : undefined;
+      const res = await fetch(resolveAppUrl(fullUrl), {
         ...rest,
+        signal: rest.signal ?? timeoutSignal,
         headers: {
           'Content-Type': 'application/json',
           'x-data-mode': mode,

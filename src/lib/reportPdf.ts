@@ -1,5 +1,6 @@
 import { reportColumnLabel, type ReportChart, type ReportRow } from './reportCharts.js';
 import { resizeBrandLogo } from './brandLogo.js';
+import { resolveAppUrl } from './api.js';
 import type { Presentation } from './presentation.js';
 
 export async function exportRowsToPdf(
@@ -18,7 +19,7 @@ export async function exportRowsToPdf(
   const lineHeight = 10;
   let y = margin;
   let pageContentStart = 0;
-  const logo = branding && (branding.logo || await resizeBrandLogo('/gaotek-logo.webp').catch(() => ''));
+  const logo = branding && (branding.logo || await resizeBrandLogo(resolveAppUrl('/app-logo.png')).catch(() => ''));
 
   const drawPageTitle = () => {
     doc.setTextColor(20);

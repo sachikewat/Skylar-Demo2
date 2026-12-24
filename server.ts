@@ -24,7 +24,7 @@ const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 const IS_PROD =
   process.env.NODE_ENV === 'production' ||
   process.env.npm_lifecycle_event === 'start' ||
-  (process.env.NODE_ENV !== 'development' && Boolean(process.env.K_SERVICE) && fs.existsSync(DIST_INDEX));
+  (process.env.npm_lifecycle_event !== 'dev' && fs.existsSync(DIST_INDEX));
 
 async function initializeStorage() {
   for (let attempt = 1; ; attempt++) {
@@ -50,6 +50,13 @@ async function bootstrap() {
   gatewayApiService.startPolling();
 
   const app = express();
+  app.use((req, _res, next) => {
+    const m = /^\/plesk-site-preview\/[^/]+(?:\/https?\/[^/]+)?(\/.*)?$/i.exec(req.url);
+    if (m) {
+      req.url = m[1] || '/';
+    }
+    next();
+  });
   app.set('json replacer', presentAnalyticsText);
   app.use(express.json({ limit: '2mb' }));
   app.use(express.urlencoded({ extended: true, limit: '2mb' }));

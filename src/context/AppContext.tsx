@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { AlertTriangle, Bell, CheckCircle2, Info, ShieldAlert, X } from 'lucide-react';
-import { ApiError, apiFetch, formatLocalTime, getApiMode, getApiToken, setApiMode, setApiToken, setOnUnauthorized } from '../lib/api.js';
+import { ApiError, apiFetch, formatLocalTime, getApiMode, getApiToken, resolveAppUrl, setApiMode, setApiToken, setOnUnauthorized } from '../lib/api.js';
 import {
   getSoundEnabled,
   installAudioUnlockListeners,
@@ -202,6 +202,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     document.title = presentation.name === defaultPresentation.name && !presentation.subtitle
       ? 'BLE Mobile Asset and Workflow Anomaly Analytics'
       : [presentation.name, presentation.subtitle].filter(Boolean).join(' · ');
+    const iconLink = document.querySelector('link[rel="icon"]') as HTMLLinkElement | null;
+    if (iconLink) {
+      iconLink.type = 'image/png';
+      iconLink.href = presentation.logo || resolveAppUrl('/app-logo.png');
+    }
   }, [presentation]);
 
   useEffect(() => {
@@ -351,7 +356,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return;
       }
       try {
-        const res = await apiFetch<{ user: User; token: string }>('/api/auth/session', { retries: 4 });
+        const res = await apiFetch<{ user: User; token: string }>('/api/auth/session', { retries: 1 });
         setApiToken(res.token);
         setUser(res.user);
       } catch (err) {
@@ -410,7 +415,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setWsConnected(false);
         return;
       }
-      const wsUrl = `${proto}://${window.location.host}/ws?token=${encodeURIComponent(token)}`;
+      const wsUrl = `${proto}://${window.location.host}${resolveAppUrl(`/ws?token=${encodeURIComponent(token)}`)}`;
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
 

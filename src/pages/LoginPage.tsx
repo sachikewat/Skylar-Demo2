@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AlertCircle, ArrowRight, Eye, EyeOff, Pause, Play, Radio } from 'lucide-react';
-import { apiFetch } from '../lib/api.js';
+import { apiFetch, resolveAppUrl } from '../lib/api.js';
 import { useApp } from '../context/AppContext.js';
 
 const field = 'min-h-11 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm text-neutral-950 hover:border-[#33A7D2] motion-safe:transition-colors focus:outline-2 focus:outline-offset-2 focus:outline-[#0D597C]';
@@ -323,7 +323,7 @@ export const LoginPage: React.FC = () => {
       <div className="relative z-20 flex items-center justify-center bg-[#fafafa] px-4 py-6 md:min-h-screen md:w-[43%] md:min-w-[358px] md:bg-transparent md:px-6 md:py-9 lg:px-10">
         <section className="w-full max-w-[420px] rounded-2xl border border-neutral-200 bg-white p-6 shadow-xl shadow-neutral-950/15 sm:p-8 md:motion-safe:transition-shadow md:hover:shadow-orange-950/20" aria-labelledby="sign-in-title">
           <div className="mb-5 flex items-center gap-2.5">
-            <img src="/gaotek-logo.webp" alt="GAO Tek" className="h-8 w-8 object-contain shrink-0" />
+            <img src={resolveAppUrl('/app-logo.png')} alt="WMS" className="h-8 w-8 object-contain shrink-0" />
             <h1 id="sign-in-title" className="text-2xl font-bold tracking-tight">{title}</h1>
           </div>
           {initialSetup && <p className="mb-4 text-sm text-neutral-600">Create the first administrator once for this installation.</p>}

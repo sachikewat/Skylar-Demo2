@@ -1,5 +1,6 @@
 import React from 'react';
 import { chartKeys, chartPalettes, defaultPresentation, fontThemes, paletteColors, type Presentation } from '../lib/presentation.js';
+import { resolveAppUrl } from '../lib/api.js';
 import { resizeBrandLogo } from '../lib/brandLogo.js';
 
 const accents = { Orange: '#c2410c', Blue: '#0d597c', Emerald: '#047857', Indigo: '#4338ca',
@@ -73,7 +74,7 @@ export function PresentationSettings({ value, onChange, disabled, onError, onUpl
           ))}
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          <img className="size-12 object-contain" src={value.logo || '/gaotek-logo.webp'} alt="Workspace logo preview" />
+          <img className="size-12 object-contain" src={value.logo || resolveAppUrl('/app-logo.png')} alt="Workspace logo preview" />
           <label className="grid gap-1 text-xs">Company logo (PNG, JPEG or WebP)
             <input type="file" accept="image/png,image/jpeg,image/webp" onChange={async (e) => {
               const file = e.currentTarget.files?.[0];

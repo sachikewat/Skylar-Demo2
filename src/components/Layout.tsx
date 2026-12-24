@@ -26,7 +26,7 @@ import {
   Clock,
 } from 'lucide-react';
 import { useApp, type NavPageId } from '../context/AppContext.js';
-import { formatLocalTime } from '../lib/api.js';
+import { formatLocalTime, resolveAppUrl } from '../lib/api.js';
 
 interface NavGroupItem {
   id: NavPageId;
@@ -217,8 +217,8 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             className="flex items-center gap-2.5 min-w-0 text-left rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0D597C]"
           >
             <img
-              src={presentation.logo || '/gaotek-logo.webp'}
-              alt={presentation.logo ? presentation.company : 'GAO Tek'}
+              src={presentation.logo || resolveAppUrl('/app-logo.png')}
+              alt={presentation.company || presentation.name || 'WMS'}
               className="w-9 h-9 object-contain shrink-0 drop-shadow-xs"
             />
             {!isCompact && (

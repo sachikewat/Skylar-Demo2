@@ -71,18 +71,19 @@ function parseMs(iso: string | null | undefined): number {
   return Number.isFinite(ms) ? ms : 0;
 }
 
-const obsCountCache = new Map<DataMode, { epoch: number; dataVersion: number; maxFutureMs: number; totalObs: number }>();
+const obsCountCache = new Map<DataMode, { epoch: number; dataVersion: number; maxFutureMs: number; totalObs: number; cachedAtMs: number }>();
 
 function getQualifyingObservationCount(mode: DataMode, nowMs: number, nowUtc: string): number {
   const epoch = getDbMutationEpoch();
   const dataVersion =
     databaseBackend === 'sqlite' ? Number(db.pragma('data_version', { simple: true }) ?? 0) : epoch;
   const cached = obsCountCache.get(mode);
+  const futureValid = cached && (cached.maxFutureMs === 0 || nowMs < cached.maxFutureMs);
   if (
     cached &&
-    cached.epoch === epoch &&
     cached.dataVersion === dataVersion &&
-    (cached.maxFutureMs === 0 || nowMs < cached.maxFutureMs)
+    futureValid &&
+    (cached.epoch === epoch || (cached.totalObs > 0 && nowMs - cached.cachedAtMs < 15_000))
   ) {
     return cached.totalObs;
   }
@@ -111,6 +112,7 @@ function getQualifyingObservationCount(mode: DataMode, nowMs: number, nowUtc: st
     dataVersion,
     maxFutureMs: Number.isFinite(futureMs) ? futureMs : 0,
     totalObs,
+    cachedAtMs: nowMs,
   });
   return totalObs;
 }
